@@ -15,6 +15,7 @@ import {
   type StackWatchEnvelope,
 } from "./stack-watch.js";
 import { LandedQueueReadError } from "./api.js";
+import { encodeCiFailureSeen } from "./stack-blockers.js";
 import { stackWatchObligation } from "./stack-watch-obligation.js";
 import type { StackDto, StackLayerDto } from "./stack-dto.js";
 
@@ -823,6 +824,7 @@ test("stack watch exits at once on the next layer after the first blocker clears
   });
   assert.equal(result.exitCode, STACK_WATCH_EXIT.attention);
   assert.deepEqual(lines, [
-    `MS-WATCH ATTENTION pr=1089 head=${"9c3b8f0".padEnd(40, "3")} blocker="CI failed — swift test" repair=ci_failure`,
+    `MS-WATCH ATTENTION pr=1089 head=${"9c3b8f0".padEnd(40, "3")} blocker="CI failed — swift test" repair=ci_failure restart="mg stack watch ${stackId} --ci-failure-seen ${encodeCiFailureSeen({
+      headSha: "9c3b8f0".padEnd(40, "3"), seenAt: "2026-10-18T10:44:00.000Z", check: "swift test", failures: 1 })}"`,
   ]);
 });

@@ -7,7 +7,7 @@ import {
   STACK_WATCH_CLOSING_READ_RESERVE_MS, STACK_WATCH_DEADLINE_SNAPSHOT_TIMEOUT_MS, STACK_WATCH_ONE_SHOT_READ_TIMEOUT_MS,
   type PollStackWatchOptions, type StackWatchEnvelope,
 } from "./stack-watch.js";
-import { conflictRepairSteps, landGateIsPending, stackBlockers, stackBlockersSummary } from "./stack-blockers.js";
+import { conflictRepairSteps, encodeCiFailureSeen, landGateIsPending, stackBlockers, stackBlockersSummary } from "./stack-blockers.js";
 import { STACK_WATCH_NOT_DONE_SENTENCE, stackTerminalReason } from "./stack-watch-obligation.js";
 
 const HEAD = "a".repeat(40);
@@ -77,11 +77,12 @@ test("attention at enrollment: CI on the current head", async () => {
   assert.equal(repair?.kind, "ci_failure");
   assert.equal(repair?.kind === "ci_failure" ? repair.failingCheck : null, "lint");
   assert.equal(watch.done, false);
-  assert.deepEqual(watch.next?.args, { stack_id: "stack", enrolled_head_sha: HEAD, timeout_s: 45 });
+  const ciFailureSeen = encodeCiFailureSeen({ headSha: HEAD, seenAt: new Date(0).toISOString(), check: "lint", failures: 1 });
+  assert.deepEqual(watch.next?.args, { stack_id: "stack", enrolled_head_sha: HEAD, ci_failure_seen: ciFailureSeen, timeout_s: 45 });
   assert.deepEqual(result, {
     schema: "mergestorm.stack_watch/v1", status: "attention", stackId: "stack",
     blocker: "CI failed — lint", bounceKind: null, prNumber: 42, headSha: HEAD,
-    cursor: { stackId: "stack", enrolledHeadSha: HEAD },
+    cursor: { stackId: "stack", enrolledHeadSha: HEAD, ciFailureSeen },
     issues: [], currentCandidate: { prNumber: 42, headSha: HEAD }, assessment: "available", busy: [],
     actAfter: null, waitingOn: [],
     agents: { prNumber: 42, headSha: HEAD, vortexStatus: null, cycloneStatus: null, vortexReview: null,
@@ -1739,6 +1740,59 @@ test("#5613: a red live head after a handled red-batch bounce is ci_failure atte
   assert.equal(result.repair?.kind, "ci_failure");
   assert.deepEqual(result.busy, []);
   assert.equal(result.assessment, "available");
+});
+
+test("#8144: after a re-run, the restart cursor keeps the watch quiet until the new attempt shows, then names its failure", async () => {
+  const failing = "Workspace tests (packages, Vortex, API, Analytics)";
+  const red = layer({ ciStatus: "failure", checks: { total: 10, success: 9, pending: 0, failure: 1, failingName: failing } });
+  const rerunning = layer({ ciStatus: "pending", checks: { total: 10, success: 3, pending: 7, failure: 0, failingName: null } });
+  const h = harness(stack([red]));
+  const first = await pollStackWatch(cfg, "stack", h.options);
+  assert.equal(first.blocker, `CI failed — ${failing}`);
+  const token = first.cursor.ciFailureSeen;
+  assert.ok(token);
+  assert.equal(first.watch.next?.args.ci_failure_seen, token);
+  assert.match(first.watch.next?.background ?? "", new RegExp(`--ci-failure-seen ${token}$`));
+
+  const gap = harness(stack([red]));
+  gap.state.advance(30_000);
+  const quiet = await timedOut({ ...gap.options, cursor: first.cursor });
+  assert.equal(quiet.blocker, null);
+  assert.equal(quiet.cursor.ciFailureSeen, token);
+
+  const staleAutoLand = harness({ ...stack([rerunning]), autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "ci_failure", prNumber: 42, headSha: HEAD, since: "1970-01-01T00:00:00.000Z", attempts: null, detail: null } });
+  staleAutoLand.state.advance(60_000);
+  assert.equal((await timedOut({ ...staleAutoLand.options, cursor: first.cursor })).blocker, null);
+
+  const attempt = harness(stack([rerunning]));
+  attempt.state.advance(90_000);
+  const running = await timedOut({ ...attempt.options, cursor: first.cursor });
+  assert.equal(running.cursor.ciFailureSeen, null);
+  attempt.state.stack = stack([red]);
+  const again = await pollStackWatch(cfg, "stack", { ...attempt.options, cursor: running.cursor });
+  assert.equal(again.blocker, `CI failed — ${failing}`);
+});
+
+test("#8171: a restart with the printed --ci-pending-seen stays quiet while the same check keeps pending", async () => {
+  const since = "1970-01-01T00:00:00.000Z";
+  const pendingFor = (target: StackDto): StackDto => ({ ...target, autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "ci_pending", prNumber: 42, headSha: HEAD, since, attempts: null, detail: null } });
+  const pending = layer({ ciStatus: "pending", checks: { total: 10, success: 9, pending: 1, failure: 0, failingName: null } });
+  const h = harness(pendingFor(stack([pending])));
+  h.state.advance(45 * 60_000 + 2_000);
+  const first = await pollStackWatch(cfg, "stack", h.options);
+  assert.match(first.blocker ?? "", /^CI pending for 45m/);
+  const shown = new Date(45 * 60_000 + 2_000).toISOString();
+  assert.equal(first.cursor.ciPendingSeenAt, shown);
+  assert.equal(first.watch.next?.args.ci_pending_seen, shown);
+  assert.match(first.watch.next?.background ?? "", new RegExp(`--ci-pending-seen ${shown}$`));
+
+  const restart = harness(pendingFor(stack([pending])));
+  restart.state.advance(46 * 60_000);
+  const quiet = await timedOut({ ...restart.options, cursor: first.cursor });
+  assert.equal(quiet.blocker, null);
+  assert.equal(quiet.cursor.ciPendingSeenAt, shown);
 });
 
 test("a rate limit after the first snapshot says the poll read the stack", async () => {

@@ -27,7 +27,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.73`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.74`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -48,12 +48,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.73                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.74                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.73: Stack recovery: resume-seam, land PR, sync     │
+│       ▀       New in v0.3.74: Watch: acknowledged CI alerts stay quiet       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -128,7 +128,7 @@ mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> 
 
 `mg stack watch <stack-id>` is for agents that cannot hold a long turn open. Run it as a background command only after confirming that your host can resume the task on completion or output matching `MS-WATCH (ATTENTION|LANDED)`. The process monitors the stack; it does not itself resume a Codex, Claude Code, or Cursor conversation. Without a notification mechanism, keep using bounded `stack_wait` calls or explicitly report that automatic follow-up is unavailable. While it waits it spends no model tokens and talks only to the Mergestorm API, not GitHub.
 
-- It calls `stack wait` in slices of at most 300s and carries the cursor (`enrolled_head_sha`, `after_finished_at`, `bounce_id`) from one slice to the next.
+- It calls `stack wait` in slices of at most 300s and carries the cursor (`enrolled_head_sha`, `after_finished_at`, `bounce_id`, `ci_failure_seen`, `ci_pending_seen`) from one slice to the next.
 - It prints nothing while the stack is `waiting` or `in_progress`, including while Cyclone or Vortex holds the blocked PR (`busy[]`, `actAfter: "agents_idle"`).
 - On attention it prints `MS-WATCH ATTENTION pr=<n> head=<sha> blocker="<blocker>" repair=<kind>` and exits 3. Attention names the lowest layer with a blocker an agent must fix, on any layer of the stack, not only the current candidate.
 - A confirmed landing prints `MS-WATCH LANDED stack=<id> reason=landed` and exits 0. `closed`, `archived` and `not_found` end the watch with `MS-WATCH ATTENTION stack=<id> reason=<reason>` and exit 3. A missing stack does not prove a landing; verify each PR before reporting it merged.
@@ -244,7 +244,7 @@ mergestorm review main --swarm max
 mergestorm review --json --context "focus on auth" --context-file docs/adr/007.md
 ```
 
-`--swarm` picks how many models run the first review: `off` is Haiku alone (1 credit); `normal` adds Luna and posts every finding with duplicates merged (2 credits); `max` adds Luna and DeepSeek and posts all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding (3 credits). Omit it to use the signed-in user's saved swarm mode from the dashboard. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode> (<models>)` when a swarm ran.
+`--swarm` picks how many models run the first review: `off` is Claude alone (1 credit); `normal` adds OpenAI and posts every finding with duplicates merged (2 credits); `max` runs three models across Claude and OpenAI and posts all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding (3 credits). Omit it to use the signed-in user's saved swarm mode from the dashboard. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode> (<companies>)` when a swarm ran.
 
 `--router` and `--specialists` are no longer used: Vortex specialists were replaced by swarm mode. Both flags are still accepted so old scripts keep working; passing either prints one notice on stderr and sends nothing for it.
 

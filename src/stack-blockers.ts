@@ -88,7 +88,6 @@ export type StackRepairHint =
     branch: string;
     liveParent: string | null;
     files: string[];
-    publishedBy?: "breeze";
     steps: string;
     note?: string;
   }
@@ -124,7 +123,6 @@ export type StackRepairHint =
     branch: string;
     liveParent: string | null;
     restackKind: string;
-    publishedBy?: "breeze";
     steps: string;
   }
   | {
@@ -610,6 +608,75 @@ type LayerAttention =
   | { blocker: null; reason: null; bounceKind: null; bounce?: undefined }
   | { blocker: string; reason: StackBlockerReason; bounceKind: string | null; bounce?: MergeQueueEntryDto };
 
+export type CiFailureSeen = {
+  headSha: string;
+  seenAt: string;
+  check: string | null;
+  failures: number;
+};
+
+export const CI_FAILURE_SEEN_REMINDER_MS = 45 * 60_000;
+
+export function encodeCiFailureSeen(seen: CiFailureSeen): string {
+  const { headSha, seenAt, check, failures } = seen;
+  return Buffer.from(JSON.stringify({ headSha, seenAt, check, failures }), "utf8").toString("base64url");
+}
+
+export function decodeCiFailureSeen(token: string | null | undefined): CiFailureSeen | null {
+  if (!token || !/^[A-Za-z0-9_-]+$/.test(token)) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  const seen = raw as Partial<CiFailureSeen> | null;
+  if (!seen || typeof seen.headSha !== "string" || !seen.headSha.trim() || typeof seen.seenAt !== "string" ||
+    !Number.isFinite(Date.parse(seen.seenAt)) || (seen.check !== null && typeof seen.check !== "string") ||
+    typeof seen.failures !== "number" || !Number.isInteger(seen.failures) || seen.failures < 0) return null;
+  return { headSha: seen.headSha, seenAt: seen.seenAt, check: seen.check, failures: seen.failures };
+}
+
+function layerCiRed(layer: StackLayerDto): boolean {
+  return layer.ciStatus === "failure" || (layer.checks?.failure ?? 0) > 0;
+}
+
+function ciFailureSeenCovers(seen: CiFailureSeen | null, layer: StackLayerDto, nowMs: number): boolean {
+  if (!seen || !sameHead(seen.headSha, layer.headSha)) return false;
+  const shownFor = nowMs - Date.parse(seen.seenAt);
+  if (!(shownFor >= 0 && shownFor < CI_FAILURE_SEEN_REMINDER_MS)) return false;
+  if (!layerCiRed(layer)) return true;
+  const failing = layer.checks?.failingName?.trim() || null;
+  return (layer.checks?.failure ?? 0) === seen.failures && seen.check !== null && failing === seen.check;
+}
+
+function autoLandCiFailureAt(stack: StackDto, layer: StackLayerDto): boolean {
+  const wait = autoLandWaitOn(stack, layer);
+  return wait?.reason === "ci_failure" && sameHead(wait.headSha, layer.headSha);
+}
+
+export function ciFailureSeenAfterRead(stack: StackDto, token: string | null | undefined, nowMs: number): string | null {
+  const seen = decodeCiFailureSeen(token);
+  if (!seen) return null;
+  const shownFor = nowMs - Date.parse(seen.seenAt);
+  if (!(shownFor >= 0 && shownFor < CI_FAILURE_SEEN_REMINDER_MS)) return null;
+  const layer = stack.layers.find((candidate) => candidate.prNumber > 0 && !isTerminalLayer(candidate) &&
+    sameHead(candidate.headSha, seen.headSha));
+  if (!layer || (!layerCiRed(layer) && !autoLandCiFailureAt(stack, layer))) return null;
+  return token ?? null;
+}
+
+function ciFailureShown(stack: StackDto, layer: StackLayerDto | undefined, reason: StackBlockerReason | null,
+  blocker: string | null): Omit<CiFailureSeen, "seenAt"> | null {
+  if (!layer?.headSha || reason !== "ci_failed" || blocker === CI_DID_NOT_FINISH_BLOCKER) return null;
+  if (!layerCiRed(layer) && !autoLandCiFailureAt(stack, layer)) return null;
+  return {
+    headSha: layer.headSha,
+    check: layerCiRed(layer) ? layer.checks?.failingName?.trim() || null : null,
+    failures: layerCiRed(layer) ? layer.checks?.failure ?? 0 : 0,
+  };
+}
+
 /** Shared live-fact precedence; bounce history is only passed for the candidate. */
 function layerAttention(
   stack: StackDto,
@@ -617,6 +684,7 @@ function layerAttention(
   queue: MergeQueueEntryDto[],
   cursor: Pick<StackWatchCursor, "bounceId" | "afterFinishedAt">,
   nowMs: number,
+  seen: CiFailureSeen | null = null,
 ): LayerAttention {
   const none: LayerAttention = { blocker: null, reason: null, bounceKind: null };
   if (stack.archivedAt) return none;
@@ -639,7 +707,7 @@ function layerAttention(
     if (boundDirty(layer)) {
       return hardBlock(`Merge conflicts${layer.parentBranch ? ` vs ${layer.parentBranch}` : ""}`, "merge_conflict");
     }
-    if (layer.ciStatus === "failure" || (layer.checks?.failure ?? 0) > 0) {
+    if (layerCiRed(layer) && !ciFailureSeenCovers(seen, layer, nowMs)) {
       const name = layer.checks?.failingName?.trim();
       const onBase = ciFailureOnBase(stack, layer);
       return hardBlock(`CI failed${name ? ` — ${name}` : ""}${onBase ? `. ${onBase}` : ""}`, "ci_failed");
@@ -840,7 +908,15 @@ function ciFailureOnBase(stack: StackDto, layer: StackLayerDto): string | null {
   return wait.detail?.trim() || null;
 }
 
-function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number): NamedBlocker | null {
+export function ciPendingReminderSeen(since: string, seenAt: string | null | undefined, nowMs: number): boolean {
+  const seenMs = Date.parse(seenAt ?? "");
+  const sinceMs = Date.parse(since);
+  return Number.isFinite(seenMs) && Number.isFinite(sinceMs) && sinceMs <= seenMs && seenMs <= nowMs &&
+    nowMs - seenMs < AUTO_LAND_CI_PENDING_ATTENTION_MS;
+}
+
+function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
+  seen: CiFailureSeen | null = null, ciPendingSeenAt: string | null = null): NamedBlocker | null {
   const wait = autoLandWaitOn(stack, layer);
   if (!wait) return null;
   const waited = waitedMs(wait.since, nowMs);
@@ -848,12 +924,12 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number)
   const minutes = Math.floor(waited / 60_000);
   switch (wait.reason) {
     case "ci_failure":
-      return {
+      return ciFailureSeenCovers(seen, layer, nowMs) ? null : {
         blocker: wait.detail?.trim() ? `${AUTO_LAND_CI_FAILED_BLOCKER}. ${wait.detail.trim()}` : AUTO_LAND_CI_FAILED_BLOCKER,
         reason: "ci_failed",
       };
     case "ci_pending":
-      return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS
+      return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
         ? {
           blocker: `${AUTO_LAND_CI_PENDING_PREFIX}${minutes}m — a check on this head has not finished, so Auto land will not queue it`,
           reason: "auto_land_ci_pending",
@@ -1024,28 +1100,15 @@ export function conflictRepairSteps(branch: string, liveParent: string | null): 
   return `Merge ${liveParent} into ${branch}: git fetch origin, check out ${branch} at its live remote head, git merge origin/${liveParent}, resolve the conflicts, run the tests, then an ordinary git push (no force). Do not rebase onto trunk, main, or mg-park-*, and do not retarget the PR base.`;
 }
 
-export const BREEZE_BRANCH_PREFIX = "breeze/";
-
-function isBreezeBranch(branch: string | null | undefined): boolean {
-  return typeof branch === "string" && branch.startsWith(BREEZE_BRANCH_PREFIX);
-}
-
-function breezeConflictRepairSteps(branch: string, liveParent: string | null, prNumber: number): string {
-  if (!liveParent) return conflictRepairSteps(branch, liveParent);
-  return `${branch} is a Breeze branch: Breeze updates it only with open_pull_request, which publishes single-parent commits, so it cannot publish a merge of ${liveParent}. Rebase it in the Breeze chat that opened #${prNumber}: fetch ${liveParent} with fetch_repository, git rebase origin/${liveParent}, resolve the conflicts, run the tests, then call open_pull_request again. Or have Cyclone resolve it: cyclone_start with task resolve_conflicts and pr_number ${prNumber}. Do not retarget the PR base.`;
-}
-
 function restackFailedRepairSteps(
   branch: string,
   liveParent: string | null,
   failure: { kind: string; detail?: string | null },
-  prNumber?: number,
 ): string {
   const why = `Mergestorm could not restack ${branch}${liveParent ? ` onto ${liveParent}` : ""} (${failure.kind}${failure.detail?.trim() ? `: ${failure.detail.trim()}` : ""}) and will not try this head again.`;
   if (!liveParent) {
     return `${why} The live parent of ${branch} is unknown (it is never an mg-park-* freeze). Do not merge or rebase anything; stop and tell the human.`;
   }
-  if (prNumber !== undefined && isBreezeBranch(branch)) return `${why} ${breezeConflictRepairSteps(branch, liveParent, prNumber)}`;
   return `${why} Merge ${liveParent} into ${branch}: git fetch origin, check out ${branch} at its live remote head, git merge origin/${liveParent}, resolve any conflicts, run the tests, then an ordinary git push (no force). Mergestorm clears Restack failed once the pushed head contains the tip of ${liveParent}. If GitHub refuses the push (branch protection or permissions), stop and tell the human. Do not rebase onto trunk, main, or mg-park-*, and do not retarget the PR base.`;
 }
 
@@ -1097,7 +1160,6 @@ export function stackRepair(
   const landPr = !!stack.unit?.branch && layer.prNumber === stack.unit.landPrNumber && layer.branch === stack.unit.branch;
   const restackConflict = reason === "restack_conflict" || attention.bounceKind === "restack_conflict";
   const mergeConflict = reason === "merge_conflict";
-  const breeze = !landPr && isBreezeBranch(layer.branch);
   if (restackConflict || mergeConflict) {
     const liveParent = landPr ? landPrLiveParent(stack, layer) : conflictLiveParent(stack, layer);
     const note = conflictHandoffNote(stack, layer);
@@ -1108,8 +1170,7 @@ export function stackRepair(
       branch: layer.branch,
       liveParent,
       files: conflictFiles(layer, bounce),
-      ...(breeze ? { publishedBy: "breeze" as const } : {}),
-      steps: breeze ? breezeConflictRepairSteps(layer.branch, liveParent, layer.prNumber) : conflictRepairSteps(layer.branch, liveParent),
+      steps: conflictRepairSteps(layer.branch, liveParent),
       ...(note ? { note } : {}),
     };
   }
@@ -1122,8 +1183,7 @@ export function stackRepair(
       branch: layer.branch,
       liveParent,
       restackKind: layer.restackError.kind,
-      ...(breeze ? { publishedBy: "breeze" as const } : {}),
-      steps: restackFailedRepairSteps(layer.branch, liveParent, layer.restackError, layer.prNumber),
+      steps: restackFailedRepairSteps(layer.branch, liveParent, layer.restackError),
     };
   }
   if (reason === "unit_abandoned") {
@@ -1372,7 +1432,10 @@ function sameBlocker(a: Pick<StackBlocker, "prNumber" | "blocker">, b: Pick<Stac
 
 /** Pair-gate attention plus live hard blocks on every other open layer. */
 export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [],
-  cursor: Pick<StackWatchCursor, "bounceId" | "afterFinishedAt"> = {}, nowMs: number = Date.now()) {
+  cursor: Pick<StackWatchCursor, "bounceId" | "afterFinishedAt" | "ciFailureSeen" | "ciPendingSeenAt"> = {},
+  nowMs: number = Date.now()) {
+  const seen = decodeCiFailureSeen(cursor.ciFailureSeen);
+  const ciPendingSeenAt = cursor.ciPendingSeenAt ?? null;
   const candidate = currentLayer(stack);
   const currentCandidate = candidate ? { prNumber: candidate.prNumber, headSha: candidate.headSha ?? null } : null;
   const queue = entries.filter((entry) => entry.stackId.trim().toLowerCase() === stack.id.trim().toLowerCase());
@@ -1395,7 +1458,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   for (const layer of open) {
     const selected = layer.prNumber === candidate?.prNumber;
     const inScope = selected || !candidate || layer.position > candidate.position;
-    let result = layerAttention(stack, layer, selected ? queue : [], cursor, nowMs);
+    let result = layerAttention(stack, layer, selected ? queue : [], cursor, nowMs, seen);
     let disarmed: MergeQueueEntryDto | undefined;
     if (!result.blocker && selected) {
       disarmed = disarmingBounce(stack, queue);
@@ -1413,7 +1476,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
     }
     let waitNamed = false;
     if (!result.blocker) {
-      const waiting = autoLandWaitNamed(stack, layer, nowMs);
+      const waiting = autoLandWaitNamed(stack, layer, nowMs, seen, ciPendingSeenAt);
       if (waiting) {
         result = { ...waiting, bounceKind: null };
         waitNamed = true;
@@ -1453,7 +1516,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   }
   if (!attention) {
     const unlisted = autoLandWaitLayer(stack);
-    const waiting = unlisted && !open.includes(unlisted) ? autoLandWaitNamed(stack, unlisted, nowMs) : null;
+    const waiting = unlisted && !open.includes(unlisted) ? autoLandWaitNamed(stack, unlisted, nowMs, seen, ciPendingSeenAt) : null;
     if (unlisted && waiting) {
       attention = { prNumber: unlisted.prNumber, headSha: unlisted.headSha ?? null, blocker: waiting.blocker, bounceKind: null };
       attentionReason = waiting.reason;
@@ -1510,10 +1573,14 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   } else {
     repair = landMissing?.repair ?? stackRepair(stack, classified, attentionLayer, bounce, queueWait, nowMs);
   }
+  let shownReason: StackBlockerReason | null = attention ? attentionReason : null;
+  let shownLayer = attention ? attentionLayer : undefined;
   if (!attention) {
     const next = found.find((item) => !layerBusy(item.layer));
     if (next) {
       attention = next.issue;
+      shownReason = next.reason;
+      shownLayer = next.layer;
       repair = next.repair !== undefined
         ? next.repair
         : stackRepair(stack, { ...next.issue, reason: next.reason }, next.layer, next.bounce, queueWait, nowMs);
@@ -1523,8 +1590,9 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
       shownIssues = shownIssues.filter((issue) => !sameBlocker(issue, next.issue));
     }
   }
+  const ciFailure = attention ? ciFailureShown(stack, shownLayer, shownReason, attention.blocker) : null;
   return { attention, held, issues: shownIssues, currentCandidate, bounce, busy, agents, repair, landGatePending,
-    queueWait: queued };
+    queueWait: queued, ciFailure, ciPendingReminder: !!attention && shownReason === "auto_land_ci_pending" };
 }
 
 function mergeabilitySettleIssue(

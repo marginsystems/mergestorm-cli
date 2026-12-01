@@ -191,7 +191,6 @@ export {
 } from "../stack-watch.js";
 
 export {
-  BREEZE_BRANCH_PREFIX,
   stackBlockers,
   stackBlockersSummary,
   sameHead,

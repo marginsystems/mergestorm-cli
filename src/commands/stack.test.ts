@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { StackWatchError, StackWatchTimeoutError, type StackWatchEnvelope } from "../stack-watch.js";
-import { STACK_WATCH_NOT_DONE_SENTENCE, stackWatchObligation } from "../stack-watch-obligation.js";
+import { STACK_WATCH_NOT_DONE_SENTENCE, stackWatchBackgroundCommand, stackWatchObligation } from "../stack-watch-obligation.js";
+import { encodeCiFailureSeen } from "../stack-blockers.js";
 
 const SAMPLE_META: StackMeta = {
   version: 2,
@@ -2141,6 +2142,26 @@ test("stack watch restarts with the bounce cursor from --bounce-id and --after-f
   for (const args of [["--bounce-id", "has space"], ["--after-finished-at", "yesterday"]]) {
     await assert.rejects(() => cmdStack(["watch", stackId, ...args]), /usage: mergestorm stack watch/);
   }
+});
+
+test("#8144 #8171: a printed restart command carrying both --ci-failure-seen and --ci-pending-seen parses into one cursor", async () => {
+  const stackId = "11111111-1111-4111-8111-111111111111";
+  const token = encodeCiFailureSeen({ headSha: "a".repeat(40), seenAt: "2026-12-01T15:41:30.000Z", check: "lint", failures: 1 });
+  const cursor = { enrolledHeadSha: null, bounceId: "22222222-2222-4222-8222-222222222222",
+    afterFinishedAt: "2026-12-01T15:00:00.000Z", ciFailureSeen: token, ciPendingSeenAt: "2026-12-01T15:39:02.000Z" };
+  const restart = stackWatchBackgroundCommand(stackId, cursor);
+  assert.ok(restart.includes(" --ci-failure-seen ") && restart.includes(" --ci-pending-seen "));
+  const seen: RunStackWatchOptions[] = [];
+  const runStackWatch = async (_cfg: unknown, _id: string, opts: RunStackWatchOptions = {}) => {
+    seen.push(opts);
+    return { outcome: "landed", exitCode: 0, envelope: null } as StackWatchLoopResult;
+  };
+  await cmdStackWatch(restart.split(" ").slice(3), { loadConfig: async () => ({}), runStackWatch });
+  assert.deepEqual(seen[0]?.cursor, { stackId, ...cursor });
+  await assert.rejects(() => cmdStack(["watch", stackId, "--ci-failure-seen", "not-a-token", "--ci-pending-seen", "2026-12-01T15:39:02.000Z"]),
+    /--ci-failure-seen must be the token/);
+  await assert.rejects(() => cmdStack(["watch", stackId, "--ci-failure-seen", token, "--ci-pending-seen", "yesterday"]),
+    /--ci-pending-seen must be an ISO timestamp/);
 });
 
 test("stack watch prints MS-WATCH ATTENTION failed when it cannot start, so a loop waiting for a marker wakes", async () => {

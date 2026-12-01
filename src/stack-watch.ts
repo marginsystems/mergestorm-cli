@@ -1,5 +1,7 @@
 import {
+  ciFailureSeenAfterRead,
   currentLayer,
+  encodeCiFailureSeen,
   layerAgents,
   stackBlockers,
   type StackAgentBusy,
@@ -42,6 +44,8 @@ export type StackWatchCursor = {
   readonly enrolledHeadSha: string | null;
   readonly afterFinishedAt?: string | null;
   readonly bounceId?: string | null;
+  readonly ciFailureSeen?: string | null;
+  readonly ciPendingSeenAt?: string | null;
 };
 
 export type StackWatchEnvelope = {
@@ -226,11 +230,20 @@ export async function pollStackWatch(
     };
   };
   const evaluate = (stack: StackDto, entries: MergeQueueEntryDto[]) => {
-    const { attention, held: named, issues, currentCandidate, bounce, busy, agents, repair, landGatePending, queueWait } =
-      stackBlockers(stack, entries, cursor, now());
+    const readAt = now();
+    if (cursor.ciFailureSeen) {
+      const kept = ciFailureSeenAfterRead(stack, cursor.ciFailureSeen, readAt);
+      if (kept !== cursor.ciFailureSeen) cursor = Object.freeze({ ...cursor, ciFailureSeen: kept });
+    }
+    const { attention, held: named, issues, currentCandidate, bounce, busy, agents, repair, landGatePending, queueWait, ciFailure,
+      ciPendingReminder } =
+      stackBlockers(stack, entries, cursor, readAt);
     readSnapshot = true;
     if (bounce) cursor = Object.freeze({ ...cursor, bounceId: bounce.id,
       ...(bounce.finishedAt !== undefined ? { afterFinishedAt: bounce.finishedAt } : {}) });
+    if (ciFailure) cursor = Object.freeze({ ...cursor,
+      ciFailureSeen: encodeCiFailureSeen({ ...ciFailure, seenAt: new Date(readAt).toISOString() }) });
+    if (ciPendingReminder) cursor = Object.freeze({ ...cursor, ciPendingSeenAt: new Date(readAt).toISOString() });
     const held = busy[0];
     const shown = attention ?? named;
     const waitingNamed = attention ? null : named;

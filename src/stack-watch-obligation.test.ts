@@ -68,6 +68,44 @@ test("terminal states: only merged/closed layers with a landed, abandoned, or ab
     landPr: layer({ prNumber: 90, branch: "mg-land-79" }) })), null);
 });
 
+test("#8144: a CI-failed attention carries the acknowledgement into the restart command and the next stack_wait args", () => {
+  const cursor = { enrolledHeadSha: "a".repeat(40), ciFailureSeen: "eyJoZWFk" };
+  const restart = `mg stack watch ${stackId} --ci-failure-seen eyJoZWFk`;
+  assert.equal(stackWatchBackgroundCommand(stackId, cursor), restart);
+  const red = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "CI failed — lint" } });
+  assert.equal(red.next?.args.ci_failure_seen, "eyJoZWFk");
+  assert.ok(red.message.includes(`If you handle a CI failure without a push (for example by re-running the failed job), start \`${restart}\``));
+  const other = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "Conflict" } });
+  assert.ok(!other.message.includes("If you handle a CI failure without a push"));
+});
+
+test("#8171: the CI pending reminder carries its shown time into the restart command and the next stack_wait args", () => {
+  const cursor = { enrolledHeadSha: "a".repeat(40), ciPendingSeenAt: "2026-12-01T15:39:02.000Z" };
+  const restart = `mg stack watch ${stackId} --ci-pending-seen 2026-12-01T15:39:02.000Z`;
+  assert.equal(stackWatchBackgroundCommand(stackId, cursor), restart);
+  const reminder = stackWatchObligation({ stackId, terminal: null, cursor,
+    attention: { prNumber: 7, blocker: "CI pending for 45m — a check on this head has not finished, so Auto land will not queue it" } });
+  assert.equal(reminder.next?.args.ci_pending_seen, "2026-12-01T15:39:02.000Z");
+  assert.ok(reminder.message.includes(`If the pending check is healthy and you leave it running, start \`${restart}\``));
+  const other = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "Conflict" } });
+  assert.ok(!other.message.includes("If the pending check is healthy"));
+});
+
+test("#8144 #8171: a cursor carrying both acknowledgements restarts with both flags and passes both to stack_wait", () => {
+  const cursor = { enrolledHeadSha: "a".repeat(40), ciFailureSeen: "eyJoZWFk", ciPendingSeenAt: "2026-12-01T15:39:02.000Z" };
+  const restart = `mg stack watch ${stackId} --ci-failure-seen eyJoZWFk --ci-pending-seen 2026-12-01T15:39:02.000Z`;
+  assert.equal(stackWatchBackgroundCommand(stackId, cursor), restart);
+  const red = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "CI failed — lint" } });
+  assert.equal(red.next?.args.ci_failure_seen, "eyJoZWFk");
+  assert.equal(red.next?.args.ci_pending_seen, "2026-12-01T15:39:02.000Z");
+  assert.ok(red.message.includes("If you handle a CI failure without a push"));
+  assert.ok(!red.message.includes("If the pending check is healthy"));
+  const reminder = stackWatchObligation({ stackId, terminal: null, cursor,
+    attention: { prNumber: 7, blocker: "CI pending for 45m — a check on this head has not finished, so Auto land will not queue it" } });
+  assert.ok(reminder.message.includes(`If the pending check is healthy and you leave it running, start \`${restart}\``));
+  assert.ok(!reminder.message.includes("If you handle a CI failure without a push"));
+});
+
 test("the obligation: not-done sentence first, exact next call, done only for terminal reasons", () => {
   const open = stackWatchObligation({ stackId: "stack", terminal: null,
     cursor: { enrolledHeadSha: HEAD, afterFinishedAt: null, bounceId: "b1" }, status: "waiting" });

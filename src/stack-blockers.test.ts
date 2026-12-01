@@ -11,6 +11,10 @@ import {
   conflictLiveParent,
   conflictRepairSteps,
   cycloneStatusWords,
+  ciFailureSeenAfterRead,
+  decodeCiFailureSeen,
+  encodeCiFailureSeen,
+  ciPendingReminderSeen,
   mergeQueueWait,
   stackBlockers,
   stackBlockersSummary,
@@ -266,32 +270,24 @@ function reviewedAt(reviewStatus: StackLayerDto["reviewStatus"], overrides: Part
   });
 }
 
-test("a conflict on a Breeze branch is repaired by a rebase in its chat or by Cyclone, never by a merge commit", () => {
+test("a conflict on a branch named breeze/ gets the same merge steps as any other branch", () => {
   const breeze = stackBlockers(stack([layer({ branch: "breeze/fix-login-ab12", prNumber: 77, mergeable: false, mergeableState: "dirty" })]));
-  assert.equal(breeze.repair?.kind, "merge_conflict");
   const repair = breeze.repair?.kind === "merge_conflict" ? breeze.repair : null;
-  assert.equal(repair?.publishedBy, "breeze");
-  assert.match(repair?.steps ?? "", /git rebase origin\/main/);
-  assert.match(repair?.steps ?? "", /open_pull_request again/);
-  assert.match(repair?.steps ?? "", /cyclone_start with task resolve_conflicts and pr_number 77/);
-  assert.doesNotMatch(repair?.steps ?? "", /git merge|git push/);
-
-  const plain = stackBlockers(stack([layer({ mergeable: false, mergeableState: "dirty" })]));
-  const plainRepair = plain.repair?.kind === "merge_conflict" ? plain.repair : null;
-  assert.equal(plainRepair?.publishedBy, undefined);
-  assert.equal(plainRepair?.steps, conflictRepairSteps("feature", "main"));
+  assert.equal(repair?.steps, conflictRepairSteps("breeze/fix-login-ab12", "main"));
+  assert.equal("publishedBy" in (repair ?? {}), false);
+  assert.doesNotMatch(repair?.steps ?? "", /open_pull_request|fetch_repository/);
 });
 
-test("a failed restack of a Breeze branch gives the Breeze rebase steps", () => {
+test("a failed restack of a branch named breeze/ gets the same merge steps as any other branch", () => {
   const failed = stackBlockers(stack([layer({
     branch: "breeze/fix-login-ab12", prNumber: 77, state: "needs_restack",
     restackError: { kind: "checkout_failed", detail: "boom", headSha: HEAD, attemptedAt: "2026-01-01T00:00:00Z", attempts: 3, backupRef: null },
   })]));
   const repair = failed.repair?.kind === "restack_failed" ? failed.repair : null;
-  assert.equal(repair?.publishedBy, "breeze");
+  assert.equal("publishedBy" in (repair ?? {}), false);
   assert.match(repair?.steps ?? "", /^Mergestorm could not restack breeze\/fix-login-ab12 onto main \(checkout_failed: boom\)/);
-  assert.match(repair?.steps ?? "", /git rebase origin\/main/);
-  assert.doesNotMatch(repair?.steps ?? "", /git merge/);
+  assert.match(repair?.steps ?? "", /Merge main into breeze\/fix-login-ab12: git fetch origin/);
+  assert.doesNotMatch(repair?.steps ?? "", /open_pull_request|fetch_repository|git rebase/);
 });
 
 function throttledWaitStack(layerOverrides: Partial<StackLayerDto>, since = "2026-11-20T16:17:29Z"): StackDto {
@@ -1275,4 +1271,150 @@ test("an incomplete review with no unreadable file gives the start command that 
   const result = stackBlockers(stack([incompleteAt({ reviewed: 21, total: 32 })]));
   assert.match(result.repair?.steps ?? "", /left the rest unreviewed/);
   assert.match(result.repair?.steps ?? "", /start a review with mergestorm pr owner\/repo#42 --start --head [0-9a-f]+ or the MCP tool review_start_pr/);
+});
+
+const RERUN_SHOWN_AT = Date.parse("2026-12-01T15:41:30Z");
+const redAt = (name: string, failure = 1) => layer({
+  ciStatus: "failure", checks: { total: 9, success: 8 - failure + 1, pending: 0, failure, failingName: name },
+});
+const pendingAgain = () => layer({
+  ciStatus: "pending", checks: { total: 9, success: 7, pending: 2, failure: 0, failingName: null },
+});
+const seenWorkspaceTests = (overrides: Partial<Parameters<typeof encodeCiFailureSeen>[0]> = {}) => encodeCiFailureSeen({
+  headSha: HEAD, seenAt: new Date(RERUN_SHOWN_AT).toISOString(), check: "Workspace tests", failures: 1, ...overrides,
+});
+
+test("#8144: red CI names the failed check and what the restart must carry to stay quiet about it", () => {
+  const result = stackBlockers(stack([redAt("Workspace tests")]), [], {}, RERUN_SHOWN_AT);
+  assert.equal(result.attention?.blocker, "CI failed — Workspace tests");
+  assert.deepEqual(result.ciFailure, { headSha: HEAD, check: "Workspace tests", failures: 1 });
+});
+
+test("#8144: after the re-run, the same failed check at the same head stays quiet while the new attempt's runs do not exist yet", () => {
+  const result = stackBlockers(stack([redAt("Workspace tests")]), [], { ciFailureSeen: seenWorkspaceTests() },
+    RERUN_SHOWN_AT + 3 * 60_000);
+  assert.equal(result.attention, null);
+  assert.equal(result.ciFailure, null);
+});
+
+test("#8144: a stale Auto land failing-check wait at the acknowledged head stays quiet while the layer reads pending", () => {
+  const target = waiting("ci_failure", { since: "2026-12-01T15:41:20Z", detail: null }, [pendingAgain()]);
+  assert.equal(stackBlockers(target, [], {}, RERUN_SHOWN_AT + 4 * 60_000).attention?.blocker,
+    "CI failed — Auto land reads a failing check on GitHub at this head");
+  const quiet = stackBlockers(target, [], { ciFailureSeen: seenWorkspaceTests() }, RERUN_SHOWN_AT + 4 * 60_000);
+  assert.equal(quiet.attention, null);
+});
+
+test("#8144: the acknowledgement is kept while the head reads red or Auto land still reads a failure there, and dropped once neither does", () => {
+  const token = seenWorkspaceTests();
+  const later = RERUN_SHOWN_AT + 4 * 60_000;
+  assert.equal(ciFailureSeenAfterRead(stack([redAt("Workspace tests")]), token, later), token);
+  assert.equal(ciFailureSeenAfterRead(waiting("ci_failure", {}, [pendingAgain()]), token, later), token);
+  assert.equal(ciFailureSeenAfterRead(stack([pendingAgain()]), token, later), null);
+  assert.equal(ciFailureSeenAfterRead(waiting("ci_pending", {}, [pendingAgain()]), token, later), null);
+  assert.equal(ciFailureSeenAfterRead(stack([redAt("Workspace tests")]), token, RERUN_SHOWN_AT + 45 * 60_000), null);
+  assert.equal(ciFailureSeenAfterRead(stack([layer({ ...redAt("Workspace tests"), headSha: OLDER })]), token, later), null);
+  assert.equal(ciFailureSeenAfterRead(stack([redAt("Workspace tests")]), "not a token", later), null);
+});
+
+test("#8144: once the acknowledgement is dropped, the new attempt's failure of the same check is reported", () => {
+  const token = seenWorkspaceTests();
+  const kept = ciFailureSeenAfterRead(stack([pendingAgain()]), token, RERUN_SHOWN_AT + 5 * 60_000);
+  const result = stackBlockers(stack([redAt("Workspace tests")]), [], { ciFailureSeen: kept }, RERUN_SHOWN_AT + 16 * 60_000);
+  assert.equal(result.attention?.blocker, "CI failed — Workspace tests");
+});
+
+test("#8144: a different failing check, a second failure, a new head or 45 minutes report again at once", () => {
+  const seen = { ciFailureSeen: seenWorkspaceTests() };
+  const soon = RERUN_SHOWN_AT + 60_000;
+  assert.equal(stackBlockers(stack([redAt("Core CI")]), [], seen, soon).attention?.blocker, "CI failed — Core CI");
+  assert.equal(stackBlockers(stack([redAt("Workspace tests", 2)]), [], seen, soon).attention?.blocker,
+    "CI failed — Workspace tests");
+  assert.equal(stackBlockers(stack([layer({ ...redAt("Workspace tests"), headSha: OLDER })]), [], seen, soon)
+    .attention?.blocker, "CI failed — Workspace tests");
+  assert.equal(stackBlockers(stack([redAt("Workspace tests")]), [], seen, RERUN_SHOWN_AT + 45 * 60_000)
+    .attention?.blocker, "CI failed — Workspace tests");
+});
+
+test("#8144: the acknowledgement does not hide another blocker on the head", () => {
+  const seen = { ciFailureSeen: seenWorkspaceTests({ check: null, failures: 0 }) };
+  const conflict = stackBlockers(stack([layer({ ...redAt("Workspace tests"), state: "conflict" })]), [], seen, RERUN_SHOWN_AT);
+  assert.equal(conflict.attention?.blocker, "Conflict");
+  assert.equal(conflict.ciFailure, null);
+  const findingsLeft = stackBlockers(stack([{ ...changesRequested(), ...redAt("Workspace tests"), reviewStatus: "changes_requested" }]),
+    [], { ciFailureSeen: seenWorkspaceTests() }, RERUN_SHOWN_AT + 60_000);
+  assert.notEqual(findingsLeft.attention?.blocker?.startsWith("CI failed"), true);
+});
+
+test("#8144: the token round-trips and refuses anything else", () => {
+  const seen = { headSha: HEAD, seenAt: "2026-12-01T15:41:30.000Z", check: "Core CI (Node 22)", failures: 1 };
+  assert.deepEqual(decodeCiFailureSeen(encodeCiFailureSeen(seen)), seen);
+  assert.match(encodeCiFailureSeen(seen), /^[A-Za-z0-9_-]+$/);
+  assert.equal(decodeCiFailureSeen(Buffer.from(JSON.stringify({ ...seen, failures: -1 })).toString("base64url")), null);
+  assert.equal(decodeCiFailureSeen(Buffer.from("{").toString("base64url")), null);
+  assert.equal(decodeCiFailureSeen(null), null);
+});
+
+const PENDING_SINCE = "2026-12-01T14:54:00.000Z";
+const minutesAfterPending = (minutes: number) => Date.parse(PENDING_SINCE) + minutes * 60_000;
+const pendingWait = (since = PENDING_SINCE) => waiting("ci_pending", { since });
+
+test("#8171: the CI pending reminder is attention at 45 minutes and says the watch may record it", () => {
+  const result = stackBlockers(pendingWait(), [], {}, minutesAfterPending(45));
+  assert.match(result.attention?.blocker ?? "", /^CI pending for 45m/);
+  assert.equal(result.ciPendingReminder, true);
+  assert.equal(stackBlockers(pendingWait(), [], {}, minutesAfterPending(44)).attention, null);
+});
+
+test("#8171: a restart carrying the time the reminder was shown stays quiet about the same pending wait", () => {
+  const shown = new Date(minutesAfterPending(45)).toISOString();
+  const quiet = stackBlockers(pendingWait(), [], { ciPendingSeenAt: shown }, minutesAfterPending(46));
+  assert.equal(quiet.attention, null);
+  assert.equal(quiet.ciPendingReminder, false);
+  assert.equal(stackBlockers(pendingWait(), [], { ciPendingSeenAt: shown }, minutesAfterPending(89)).attention, null);
+});
+
+test("#8171: the same pending wait is reminded again 45 minutes after it was shown", () => {
+  const shown = new Date(minutesAfterPending(45)).toISOString();
+  const again = stackBlockers(pendingWait(), [], { ciPendingSeenAt: shown }, minutesAfterPending(90));
+  assert.match(again.attention?.blocker ?? "", /^CI pending for 90m/);
+  assert.equal(again.ciPendingReminder, true);
+});
+
+test("#8171: a pending wait that began after the reminder was shown gets its own reminder", () => {
+  const shown = new Date(minutesAfterPending(45)).toISOString();
+  const laterSince = new Date(minutesAfterPending(50)).toISOString();
+  const later = stackBlockers(pendingWait(laterSince), [], { ciPendingSeenAt: shown }, minutesAfterPending(95));
+  assert.match(later.attention?.blocker ?? "", /^CI pending for 45m/);
+});
+
+test("#8171: the shown time hides only the CI pending reminder", () => {
+  const shown = new Date(minutesAfterPending(45)).toISOString();
+  const red = stackBlockers(stack([layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } })]),
+    [], { ciPendingSeenAt: shown }, minutesAfterPending(46));
+  assert.equal(red.attention?.blocker, "CI failed — lint");
+  assert.equal(red.ciPendingReminder, false);
+  const vortexWait = waiting("vortex_not_green", { since: PENDING_SINCE });
+  assert.notEqual(stackBlockers(vortexWait, [], { ciPendingSeenAt: shown }, minutesAfterPending(46)).attention, null);
+});
+
+test("#8171: ciPendingReminderSeen refuses unreadable times", () => {
+  assert.equal(ciPendingReminderSeen(PENDING_SINCE, null, minutesAfterPending(46)), false);
+  assert.equal(ciPendingReminderSeen(PENDING_SINCE, "not a time", minutesAfterPending(46)), false);
+  assert.equal(ciPendingReminderSeen("not a time", PENDING_SINCE, minutesAfterPending(1)), false);
+  assert.equal(ciPendingReminderSeen(PENDING_SINCE, PENDING_SINCE, minutesAfterPending(1)), true);
+});
+
+test("#8144 #8171: a cursor carrying both acknowledgements keeps each one to its own blocker", () => {
+  const cursor = { ciFailureSeen: seenWorkspaceTests(), ciPendingSeenAt: new Date(minutesAfterPending(45)).toISOString() };
+  const quietRed = stackBlockers(stack([redAt("Workspace tests")]), [], cursor, RERUN_SHOWN_AT + 3 * 60_000);
+  assert.equal(quietRed.attention, null);
+  const otherRed = stackBlockers(stack([redAt("Core CI")]), [], cursor, RERUN_SHOWN_AT + 60_000);
+  assert.equal(otherRed.attention?.blocker, "CI failed — Core CI");
+  assert.equal(otherRed.ciPendingReminder, false);
+  assert.equal(stackBlockers(pendingWait(), [], cursor, minutesAfterPending(46)).attention, null);
+  const again = stackBlockers(pendingWait(), [], cursor, minutesAfterPending(90));
+  assert.match(again.attention?.blocker ?? "", /^CI pending for 90m/);
+  assert.equal(again.ciPendingReminder, true);
+  assert.equal(again.ciFailure, null);
 });
