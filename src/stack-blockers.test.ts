@@ -3,11 +3,18 @@ import { test } from "node:test";
 import type { AutoLandOffReason, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
 import {
   AUTO_LAND_VORTEX_THROTTLED_BLOCKER,
+  CI_DID_NOT_FINISH_BLOCKER,
   VORTEX_FINDINGS_NEED_PERSON,
+  agentsCannotClear,
+  autoFixCiActive,
+  autoResolveActive,
+  conflictLiveParent,
   conflictRepairSteps,
   cycloneStatusWords,
+  mergeQueueWait,
   stackBlockers,
   stackBlockersSummary,
+  type StackBlockerReason,
 } from "./stack-blockers.js";
 
 const HEAD = "a".repeat(40);
@@ -24,7 +31,7 @@ function layer(overrides: Partial<StackLayerDto> = {}): StackLayerDto {
   };
 }
 
-function stack(layers: StackLayerDto[], overrides: Partial<StackDto> = {}): StackDto {
+function stack(layers: StackLayerDto[] = [layer()], overrides: Partial<StackDto> = {}): StackDto {
   return { id: "stack", owner: "owner", repo: "repo", trunkBranch: "main", landTarget: "main", archivedAt: null,
     cycloneConflictOff: "account_auto_resolve_off", layers, ...overrides };
 }
@@ -42,80 +49,10 @@ function timeoutBounce(): MergeQueueEntryDto {
 const green = { total: 2, success: 2, pending: 0, failure: 0, failingName: null };
 const pending = { total: 2, success: 1, pending: 1, failure: 0, failingName: null };
 
-test("a ci_timeout bounce is named while the checks on its head are still pending", () => {
-  const result = stackBlockers(stack([layer({ ciStatus: "pending", checks: pending })]), [timeoutBounce()]);
-  assert.equal(result.attention?.blocker, "CI timed out — Checks stayed in flight on aaaaaaa for 30 minutes");
-  assert.equal(result.attention?.bounceKind, "ci_timeout");
-});
-
-test("a ci_timeout bounce is not named once every check on its head is green (#4582)", () => {
-  const result = stackBlockers(stack([layer({ checks: green })]), [timeoutBounce()]);
-  assert.equal(result.attention, null);
-});
-
-test("a ci_timeout bounce on a green head still reports Auto land off until it is turned back on (#4582)", () => {
-  const off = stackBlockers(
-    stack([layer({ checks: green })], { autoEnqueueWhenReady: false, autoLandOff: { reason: "bounced", entryId: "bounce", at: "2026-01-01T00:31:00Z" } }),
-    [timeoutBounce()],
-  );
-  assert.equal(off.attention?.blocker, "Auto land off after ci_timeout bounce");
-  assert.equal(off.attention?.bounceKind, "ci_timeout");
-  assert.equal(off.repair?.kind, "auto_land_off");
-  assert.match(off.repair?.steps ?? "", /Every check on feature is green at this head now, so nothing needs a change: do not patch or push for it/);
-  assert.doesNotMatch(off.repair?.steps ?? "", /Fix the cause/);
-  const rearmed = stackBlockers(stack([layer({ checks: green })], { autoEnqueueWhenReady: true }), [timeoutBounce()]);
-  assert.equal(rearmed.attention, null);
-});
-
-test("a ci_timeout bounce on a head whose checks are still pending is never told nothing needs a change", () => {
-  const off = stackBlockers(
-    stack([layer({ ciStatus: "pending", checks: pending })], { autoEnqueueWhenReady: false, autoLandOff: { reason: "bounced", entryId: "bounce", at: "2026-01-01T00:31:00Z" } }),
-    [timeoutBounce()],
-  );
-  assert.equal(off.attention?.bounceKind, "ci_timeout");
-  assert.doesNotMatch(off.repair?.steps ?? "", /nothing needs a change/);
-});
-
 function offStack(reason: AutoLandOffReason, overrides: Partial<StackDto> = {}): StackDto {
   return stack([layer()], { autoEnqueueWhenReady: false,
     autoLandOff: { reason, entryId: null, at: "2026-01-01T00:10:00Z" }, ...overrides });
 }
-
-for (const [reason, why] of [
-  ["cancelled", "its merge queue entry was cancelled"],
-  ["watcher", "Mergestorm found nothing it could land"],
-] as const) {
-  test(`Auto land switched off with reason ${reason} is attention that tells the agent to ask before re-arming`, () => {
-    const result = stackBlockers(offStack(reason));
-    assert.deepEqual(result.attention,
-      { prNumber: 42, headSha: HEAD, blocker: `Auto land switched off: ${why}`, bounceKind: null });
-    assert.deepEqual(result.issues, []);
-    assert.equal(result.repair?.kind, "auto_land_switched_off");
-    assert.equal(result.repair?.kind === "auto_land_switched_off" && result.repair.offReason, reason);
-    assert.match(result.repair?.steps ?? "", /do not patch or push for it/);
-    assert.match(result.repair?.steps ?? "", /do not turn Auto land back on yourself/);
-    assert.match(result.repair?.steps ?? "", /mg stack set stack --auto-land on\) only when they say so/);
-  });
-}
-
-test("Auto land switched off by the human, an archive or a landing is not attention", () => {
-  for (const reason of ["user", "archive", "landed"] as const) {
-    assert.equal(stackBlockers(offStack(reason)).attention, null, reason);
-  }
-});
-
-test("a stack that is armed again or archived is not reported as switched off", () => {
-  assert.equal(stackBlockers(offStack("cancelled", { autoEnqueueWhenReady: true })).attention, null);
-  assert.equal(stackBlockers(offStack("cancelled", { archivedAt: "2026-01-01T00:11:00Z" })).attention, null);
-});
-
-test("a live blocker on the current PR is reported before the switched-off attention", () => {
-  const failing = offStack("cancelled", { layers: [layer({ ciStatus: "failure" })] });
-  const result = stackBlockers(failing);
-  assert.notEqual(result.attention, null);
-  assert.notEqual(result.repair?.kind, "auto_land_switched_off");
-  assert.doesNotMatch(result.attention?.blocker ?? "", /^Auto land switched off/);
-});
 
 test("the status line says a held fix was held and why, and repeats any other Cyclone status as it is", () => {
   const held = "rewrites existing test assertions (src/a.test.ts: removes or renames a test)";
@@ -229,47 +166,6 @@ test("stack 8: findings on layer 2 with auto-patch off are attention behind a cl
   );
 });
 
-test("a comment verdict whose Important findings Cyclone handed to a person is attention, parked or not", () => {
-  const base = stack8({ autoLandWait: null });
-  base.layers[1] = stack8Layer({ prNumber: 1088, position: 1, branch: "mac/two", headSha: H2, parentBranch: "mac/one" });
-  base.layers[2] = findings(1089, 2, "mac/three", H3, "mg-park-8-g1", "reviewed", {
-    cycloneHandoff: { headSha: H3, reason: "failed", at: null },
-  });
-  const result = stackBlockers(base, [], {}, NOW);
-  assert.deepEqual(result.attention, { prNumber: 1089, headSha: H3, blocker: VORTEX_FINDINGS_NEED_PERSON, bounceKind: null });
-});
-
-for (const reason of ["auto_patch_off", "no_changes"]) {
-  test(`Important findings Cyclone declined (${reason}) hold the land, so they are attention (#7615)`, () => {
-    const base = stack8({ autoLandWait: null, cyclonePatchOff: undefined, autoPatchOverride: null });
-    base.layers[1] = stack8Layer({ prNumber: 1088, position: 1, branch: "mac/two", headSha: H2, parentBranch: "mac/one" });
-    base.layers[2] = findings(1089, 2, "mac/three", H3, "mg-park-8-g1", "reviewed", {
-      cycloneHandoff: { headSha: H3, reason, at: null },
-    });
-    const result = stackBlockers(base, [], {}, NOW);
-    assert.deepEqual(result.attention, { prNumber: 1089, headSha: H3, blocker: VORTEX_FINDINGS_NEED_PERSON, bounceKind: null });
-  });
-}
-
-test("Important findings under a Governance hold are not attention by themselves", () => {
-  const base = stack8({ autoLandWait: null, cyclonePatchOff: undefined, autoPatchOverride: null });
-  base.layers[1] = stack8Layer({ prNumber: 1088, position: 1, branch: "mac/two", headSha: H2, parentBranch: "mac/one" });
-  base.layers[2] = findings(1089, 2, "mac/three", H3, "mg-park-8-g1", "reviewed", {
-    cycloneHandoff: { headSha: H3, reason: "hold", at: null },
-  });
-  const result = stackBlockers(base, [], {}, NOW);
-  assert.equal(result.attention, null);
-  assert.deepEqual(result.issues, []);
-});
-
-test("request_changes on a layer Cyclone may still patch is not attention", () => {
-  const base = stack8({ autoLandWait: null, cyclonePatchOff: undefined, autoPatchOverride: null });
-  base.layers[2] = stack8Layer({ prNumber: 1089, position: 2, branch: "mac/three", headSha: H3, parentBranch: "mg-park-8-g1" });
-  const result = stackBlockers(base, [], {}, NOW);
-  assert.equal(result.attention, null);
-  assert.deepEqual(result.issues, []);
-});
-
 test("clearing one blocker surfaces the next layer's blocker on the next read", () => {
   const before = stack8();
   before.layers[2] = stack8Layer({ prNumber: 1089, position: 2, branch: "mac/three", headSha: H3, parentBranch: "mg-park-8-g1",
@@ -370,97 +266,6 @@ function reviewedAt(reviewStatus: StackLayerDto["reviewStatus"], overrides: Part
   });
 }
 
-test("a failed Cyclone check with no handoff row leaves request_changes findings as agent attention", () => {
-  const result = stackBlockers(stack([reviewedAt("changes_requested", { cycloneStatus: "failed" })]), [], {}, settledPlus(1));
-  assert.equal(result.attention?.blocker, VORTEX_FINDINGS_NEED_PERSON);
-  assert.equal(result.repair?.kind, "vortex_findings");
-  assert.equal(result.repair?.kind === "vortex_findings" ? result.repair.handoff : null, "failed");
-  assert.match(result.repair?.steps ?? "", /You fix them/);
-});
-
-test("Cyclone never running at a head with request_changes findings is attention after 30 minutes", () => {
-  const never = stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false })]);
-  assert.equal(stackBlockers(never, [], {}, settledPlus(29)).attention, null);
-  const late = stackBlockers(never, [], {}, settledPlus(30));
-  assert.equal(late.attention?.blocker, VORTEX_FINDINGS_NEED_PERSON);
-  assert.equal(late.repair?.kind === "vortex_findings" ? late.repair.handoff : null, "not_run");
-  assert.match(late.repair?.steps ?? "", /Cyclone has not run on this head in the 30 minutes since Vortex posted these findings/);
-});
-
-test("request_changes findings Cyclone settled at the head, or a producer that does not say, are not named as not run", () => {
-  for (const settled of [true, undefined]) {
-    const result = stackBlockers(stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: settled })]), [], {}, settledPlus(120));
-    assert.equal(result.attention, null, String(settled));
-  }
-});
-
-test("Important findings with no handoff row are attention once a Cyclone check failed or Cyclone has not run for 30 minutes (#7615)", () => {
-  const failed = stackBlockers(stack([reviewedAt("reviewed", { cycloneStatus: "failed" })]), [], {}, settledPlus(1));
-  assert.equal(failed.attention?.blocker, VORTEX_FINDINGS_NEED_PERSON);
-  assert.match(failed.repair?.steps ?? "", /Vortex left Important findings on/);
-  const never = stack([reviewedAt("reviewed", { cycloneFindingsTakenAtHead: false })]);
-  assert.equal(stackBlockers(never, [], {}, settledPlus(29)).attention, null);
-  const late = stackBlockers(never, [], {}, settledPlus(30));
-  assert.equal(late.attention?.blocker, VORTEX_FINDINGS_NEED_PERSON);
-  assert.equal(late.repair?.kind === "vortex_findings" ? late.repair.handoff : null, "not_run");
-});
-
-test("Important findings Cyclone settled at the head, or a producer that does not say, are not named as not run", () => {
-  for (const settled of [true, undefined]) {
-    assert.equal(stackBlockers(stack([reviewedAt("reviewed", { cycloneFindingsTakenAtHead: settled })]), [], {}, settledPlus(120)).attention, null, String(settled));
-  }
-});
-
-test("Cyclone not running is not named while it is patching, on a throttled head, or before the review settles", () => {
-  const busy = reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false, cycloneStatus: "patching" });
-  assert.equal(stackBlockers(stack([busy]), [], {}, settledPlus(120)).attention, null);
-  const throttled = reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false, vortexStatus: "throttled" });
-  assert.equal(stackBlockers(stack([throttled]), [], {}, settledPlus(120)).attention, null);
-  const unsettled = reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false });
-  unsettled.vortexReview = { ...unsettled.vortexReview!, settled_at: null };
-  assert.equal(stackBlockers(stack([unsettled]), [], {}, settledPlus(120)).attention, null);
-});
-
-for (const reason of ["fix_held", "left_for_human", "failed", "infra_failure", "patch_job_lost", "pr_state_unavailable", "vortex_patch_cap",
-  "unsupported_language", "credits_exhausted", "no_billing", "policy_owner_changed"]) {
-  test(`a Cyclone ${reason} handoff names agent work, not a person`, () => {
-    const result = stackBlockers(stack([reviewedAt("reviewed", { cycloneHandoff: { headSha: HEAD, reason, at: null } })]), [], {}, settledPlus(1));
-    assert.equal(result.attention?.blocker, VORTEX_FINDINGS_NEED_PERSON);
-    assert.match(result.repair?.steps ?? "", /You fix them/);
-    assert.match(result.repair?.steps ?? "", /Dismiss a finding you verified is wrong yourself: mg dismiss owner\/repo#42/);
-    assert.doesNotMatch(result.repair?.steps ?? "", /tell the human/);
-  });
-}
-
-test("a failed Vortex review with no retry is the hard block, ahead of Cyclone's handoff on the same head", () => {
-  const failed = layer({
-    vortexStatus: "failed", reviewStatus: "changes_requested",
-    vortexReview: { status: "failed", skip_reason: null, pass: 1, head_sha: HEAD, phase: null, started_at: null, stoppable: false, source: "pr_reviews" },
-    cycloneHandoff: { headSha: HEAD, reason: "left_for_human", at: null },
-  });
-  const result = stackBlockers(stack([failed]), [], {}, settledPlus(1));
-  assert.equal(result.attention?.blocker, "Review failed");
-  assert.equal(result.repair?.kind, "vortex_failed");
-  const retrying = { ...failed, vortexReview: { ...failed.vortexReview!, skip_reason: "retry_scheduled" } };
-  assert.notEqual(stackBlockers(stack([retrying]), [], {}, settledPlus(1)).attention?.blocker, "Review failed");
-});
-
-test("the 2026-10-19 cases are attention: #45 fix_held, #1970 left_for_human, #1964 conflict with auto-resolve off", () => {
-  const held = stackBlockers(stack([reviewedAt("reviewed", { prNumber: 45, cycloneStatus: "held",
-    cycloneHandoff: { headSha: HEAD, reason: "fix_held", at: null, detail: "accounting parse failed" } })]), [], {}, settledPlus(1));
-  assert.equal(held.attention?.prNumber, 45);
-  assert.equal(held.repair?.kind, "vortex_findings");
-  const left = stackBlockers(stack([reviewedAt("reviewed", { prNumber: 1970,
-    cycloneHandoff: { headSha: HEAD, reason: "left_for_human", at: null } })]), [], {}, settledPlus(1));
-  assert.equal(left.attention?.prNumber, 1970);
-  assert.equal(left.repair?.kind, "vortex_findings");
-  const conflict = stackBlockers(stack([layer({ prNumber: 1964, mergeable: false, mergeableState: "dirty" })],
-    { cycloneConflictOff: "account_auto_resolve_off" }), [], {}, settledPlus(1));
-  assert.equal(conflict.attention?.prNumber, 1964);
-  assert.equal(conflict.repair?.kind, "merge_conflict");
-  assert.match(conflict.repair && "note" in conflict.repair ? conflict.repair.note ?? "" : "", /auto-resolve conflicts is off for the account/);
-});
-
 test("a conflict on a Breeze branch is repaired by a rebase in its chat or by Cyclone, never by a merge commit", () => {
   const breeze = stackBlockers(stack([layer({ branch: "breeze/fix-login-ab12", prNumber: 77, mergeable: false, mergeableState: "dirty" })]));
   assert.equal(breeze.repair?.kind, "merge_conflict");
@@ -489,40 +294,6 @@ test("a failed restack of a Breeze branch gives the Breeze rebase steps", () => 
   assert.doesNotMatch(repair?.steps ?? "", /git merge/);
 });
 
-test("a conflict is attention while Vortex reviews, because a review pushes nothing (#7010)", () => {
-  const vortexBusy: Partial<StackLayerDto> = { vortexStatus: "reviewing",
-    vortexReview: { status: "reviewing", head_sha: HEAD, pass: 1 } as StackLayerDto["vortexReview"],
-    agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] };
-  const cases: [Partial<StackLayerDto>, string][] = [
-    [{ mergeable: false, mergeableState: "dirty" }, "Merge conflicts vs main"],
-    [{ state: "conflict" }, "Conflict"],
-  ];
-  for (const [blocked, blocker] of cases) {
-    const result = stackBlockers(stack([layer({ ...blocked, ...vortexBusy })]), []);
-    assert.equal(result.attention?.blocker, blocker, JSON.stringify(blocked));
-    assert.equal(result.held, null);
-    assert.deepEqual(result.busy, []);
-  }
-});
-
-test("a merge conflict on movement-lab#1896 while Vortex re-reviews a Cyclone push is attention, not held", () => {
-  const result = stackBlockers(stack([layer({ prNumber: 1896, branch: "ms/lod-workers",
-    mergeable: false, mergeableState: "dirty", vortexStatus: "reviewing",
-    vortexReview: { status: "reviewing", head_sha: HEAD, pass: 2 } as StackLayerDto["vortexReview"],
-    agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] })]), []);
-  assert.equal(result.attention?.prNumber, 1896);
-  assert.equal(result.attention?.blocker, "Merge conflicts vs main");
-  assert.equal(result.repair?.kind, "merge_conflict");
-});
-
-test("a Draft PR is still held while Vortex reviews", () => {
-  const result = stackBlockers(stack([layer({ draft: true, vortexStatus: "reviewing",
-    vortexReview: { status: "reviewing", head_sha: HEAD, pass: 1 } as StackLayerDto["vortexReview"],
-    agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] })]), []);
-  assert.equal(result.attention, null);
-  assert.deepEqual(result.held?.waitingOn, ["vortex"]);
-});
-
 function throttledWaitStack(layerOverrides: Partial<StackLayerDto>, since = "2026-11-20T16:17:29Z"): StackDto {
   return stack([layer({
     prNumber: 289, ciStatus: "none", reviewStatus: "reviewed", vortexStatus: "throttled",
@@ -536,27 +307,972 @@ function throttledWaitStack(layerOverrides: Partial<StackLayerDto>, since = "202
   });
 }
 
-test("Auto land's Vortex wait on a Governance-throttled head is attention at once (#7694)", () => {
-  const justNow = Date.parse("2026-11-20T16:18:30Z");
-  const result = stackBlockers(throttledWaitStack({}), [], {}, justNow);
-  assert.deepEqual(result.attention, { prNumber: 289, headSha: HEAD, blocker: AUTO_LAND_VORTEX_THROTTLED_BLOCKER, bounceKind: null });
-  assert.equal(result.repair?.kind, "vortex_not_green");
-  assert.equal(result.repair?.prNumber, 289);
+const NEXT = "b".repeat(40);
+
+function bounce(overrides: Partial<MergeQueueEntryDto> = {}): MergeQueueEntryDto {
+  return {
+    id: "bounce", stackId: "stack", owner: "owner", repo: "repo", state: "bounced", position: 0,
+    waitReason: null, bounceReason: null, bounceDetail: { kind: "ci_failure", headSha: HEAD, failingCheck: "lint" },
+    enqueuedBy: "agent", enqueuedVia: "cli", enqueuedAt: "2026-01-01T00:00:00Z", attempts: 1,
+    landedPrNumbers: [], verifyHeadSha: NEXT, verifyBaseSha: null, finishedAt: "2026-01-01T00:01:00Z",
+    ...overrides,
+  };
+}
+
+const redCi = { ciStatus: "failure" as const, checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } };
+
+const reviewing = (head: string) => ({
+  status: "reviewing" as const, skip_reason: null, pass: 2, head_sha: head, phase: null,
+  started_at: null, stoppable: true, source: "pr_reviews" as const,
 });
 
-test("Auto land's Vortex wait still waits 30 minutes when the head is not throttled", () => {
-  const justNow = Date.parse("2026-11-20T16:18:30Z");
-  const findingsHead = throttledWaitStack({ vortexStatus: "findings", cycloneHandoff: null, agentRuns: [] });
-  assert.equal(stackBlockers(findingsHead, [], {}, justNow).attention, null);
-  const late = stackBlockers(findingsHead, [], {}, Date.parse("2026-11-20T16:48:30Z"));
-  assert.match(late.attention?.blocker ?? "", /^No green Vortex review for 31m/);
-});
+const done = (head: string) => ({ ...reviewing(head), status: "done" as const, stoppable: false });
 
-test("a throttle on an older head does not name the Vortex wait at once", () => {
-  const older = "b".repeat(40);
-  const justNow = Date.parse("2026-11-20T16:18:30Z");
-  const stale = throttledWaitStack({
-    vortexReview: { status: "done", head_sha: older, pass: 1, skip_reason: null, settled_at: null } as StackLayerDto["vortexReview"],
+const dirtyMain = { mergeable: false, mergeableState: "dirty" };
+
+const vortexBusy = { vortexStatus: "reviewing" as const, vortexReview: reviewing(HEAD),
+  agentRuns: [{ agent: "vortex" as const, status: "reviewing", sha: HEAD }] };
+
+const cycloneBusy = { cycloneStatus: "patching" as const, agentRuns: [{ agent: "cyclone" as const, status: "patching", sha: HEAD }] };
+
+type UnitMember = NonNullable<StackDto["unit"]>["members"][number];
+
+function seamUnit(target: StackDto, seamState: string, seamReviewedSha: string | null,
+  promoted: UnitMember[] = [{ prNumber: 41, promotedHeadSha: "promoted", promotedAt: "2026-09-27T00:28:09Z", seamState: "none", seamReviewedSha: null } as UnitMember]): StackDto {
+  target.unit = {
+    id: "unit", uNumber: 77, state: "growing", branch: "unit", landTarget: "main", landPrNumber: 50,
+    landingBlockReason: null, landPr: null,
+    members: [...promoted, { prNumber: 42, promotedHeadSha: null, promotedAt: "2026-09-27T00:28:21Z", seamState, seamReviewedSha } as UnitMember],
+  };
+  return target;
+}
+
+const quotaSkipped = { status: "skipped", skip_reason: "quota_exceeded", pass: 1, head_sha: HEAD, phase: null,
+  started_at: null, stoppable: false, source: "pr_reviews" } as const;
+
+function unitStack(layers: StackLayerDto[], unit: Partial<NonNullable<StackDto["unit"]>> = {}): StackDto {
+  return {
+    ...stack(layers), trunkBranch: "mg-stack-79",
+    unit: {
+      id: "unit", uNumber: 79, state: "growing", branch: "mg-stack-79", landTarget: "main", members: [],
+      landPrNumber: null, landingBlockReason: null, landPr: null, ...unit,
+    },
+  };
+}
+
+function disarmedStack(autoEnqueueWhenReady: boolean | undefined) {
+  return { ...stack(), ...(autoEnqueueWhenReady === undefined ? {} : { autoEnqueueWhenReady }) };
+}
+
+function disarmingBounce(overrides: Partial<MergeQueueEntryDto> = {}) {
+  return bounce({
+    bounceReason: "merge_failed",
+    bounceDetail: { kind: "merge_failed", prNumber: 42, headSha: NEXT, message: "merge-tree conflict at update-branch" },
+    ...overrides,
   });
-  assert.equal(stackBlockers(stale, [], {}, justNow).attention, null);
+}
+
+function mergeabilitySettle(prNumber: number, headSha: string): NonNullable<StackDto["autoEnqueueSettle"]> {
+  return { action: "mergeability", prNumber, headSha, startedAt: "2026-10-02T00:00:00Z" };
+}
+
+const MINUTE = 60_000;
+
+function waiting(
+  reason: string,
+  overrides: Partial<NonNullable<StackDto["autoLandWait"]>> = {},
+  layers = [layer()],
+): StackDto {
+  return {
+    ...stack(layers),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason, prNumber: 42, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: null, ...overrides },
+  };
+}
+
+const OLDER = "0".repeat(40);
+
+const stalledPatch = (startedMinutesAgo: number, nowMs: number) => changesRequested({
+  cycloneStatus: "patching",
+  cycloneFindingsTakenAtHead: true,
+  agentRuns: [{ agent: "cyclone", status: "patching", sha: OLDER, startedAt: new Date(nowMs - startedMinutesAgo * MINUTE).toISOString() }],
+  agentsBusy: undefined,
+});
+
+const changesRequested = (extra: Partial<StackLayerDto> = {}) => layer({
+  vortexStatus: "findings", reviewStatus: "changes_requested", vortexReview: done(HEAD), ...extra,
+});
+
+const importantFindings = (extra: Partial<StackLayerDto> = {}) => layer({
+  vortexStatus: "findings", reviewStatus: "reviewed", vortexReview: done(HEAD), ...extra,
+});
+
+const QUEUE_NOW = Date.parse("2026-01-01T02:00:00Z");
+
+function minutesBefore(minutes: number): string {
+  return new Date(QUEUE_NOW - minutes * 60_000).toISOString();
+}
+
+const autoResolveOn = (layers: StackLayerDto[]): StackDto => ({ ...stack(layers), cycloneConflictOff: undefined });
+
+const restackConflict = {
+  state: "conflict" as const, conflictDetail: "conflict in api/src/a.ts",
+  restackError: { kind: "rebase_conflict" as const, detail: "conflict in api/src/a.ts", headSha: HEAD,
+    attemptedAt: new Date(Date.now() - 30_000).toISOString(), attempts: 1, backupRef: null },
+};
+
+const conflictHandoff = (reason = "conflict_needs_person") => ({ cycloneConflictHandoff: { headSha: HEAD, reason, at: null } });
+
+const autoFixCiOff = (layers: StackLayerDto[]): StackDto => ({ ...stack(layers), cycloneCiOff: "stack_auto_fix_ci_off" });
+
+const ciHandoff = (reason = "ci_unverified") => ({ cycloneCiHandoff: { headSha: HEAD, reason, at: null } });
+
+test("the summary tells the watcher to act on a held blocker only after the agents", () => {
+  const held = stackBlockers(stack([layer({ ...dirtyMain, ...vortexBusy, cycloneStatus: "patching",
+    agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }, { agent: "cyclone", status: "patching", sha: HEAD }] })]));
+  assert.equal(held.attention, null);
+  assert.deepEqual(held.held?.waitingOn, ["cyclone"]);
+  assert.equal(stackBlockersSummary(held.held, held.issues, held.busy, null, held.held?.actAfter ?? null),
+    " · blocked after the agents: #42 Merge conflicts vs main (plan the fix; act once Cyclone patches finish and the watch returns attention)");
+});
+
+test("the live parent is the open sibling below, not the unit, trunk, or a park freeze", () => {
+  const bottom = layer({ branch: "feat/a", parentBranch: "mg-stack-79", prNumber: 1, position: 1 });
+  const middle = layer({ branch: "feat/b", parentBranch: "feat/a", prNumber: 2, position: 2 });
+  const top = layer({ branch: "feat/c", parentBranch: "mg-park-79-g1", prNumber: 3, position: 3, state: "conflict",
+    restackError: { kind: "rebase_conflict", detail: "x", headSha: HEAD, attemptedAt: "", attempts: 1, backupRef: null,
+      from: { branch: "mg-park-79-g1", oldSha: NEXT } } });
+  const s = unitStack([bottom, middle, top]);
+  assert.equal(conflictLiveParent(s, top), "feat/b");
+  assert.equal(conflictLiveParent(s, middle), "feat/a");
+  assert.equal(conflictLiveParent(s, bottom), "mg-stack-79");
+  const promoted = unitStack([bottom, middle, top], { members: [{ prNumber: 2, branch: "feat/b", position: 2,
+    promotedHeadSha: HEAD, promotedAt: "", seamState: "approved", seamReviewedSha: null, openedAt: null, mergedAt: null,
+    closedAt: null, additions: null, deletions: null, openAdditions: null, openDeletions: null }] });
+  assert.equal(conflictLiveParent(promoted, top), "feat/a");
+  const staleFrom = unitStack([layer({ ...middle, state: "merged" }), layer({ ...top, restackError: { ...top.restackError!,
+    from: { branch: "feat/b", oldSha: NEXT } } })]);
+  assert.equal(conflictLiveParent(staleFrom, staleFrom.layers[1]!), "mg-stack-79");
+  const parkOnly = { ...stack([layer({ ...top, restackError: null })]), trunkBranch: "mg-park-1-g1" };
+  assert.equal(conflictLiveParent(parkOnly, parkOnly.layers[0]!), null);
+  assert.match(conflictRepairSteps("feat/c", null), /unknown .*stop and tell the human/);
+  for (const candidate of [s, promoted, staleFrom]) {
+    for (const l of candidate.layers) assert.doesNotMatch(conflictLiveParent(candidate, l) ?? "", /^mg-park-/);
+  }
+});
+
+test("merge-conflict and CI repairs; a busy hold carries no repair", () => {
+  const dirty = layer({ branch: "feat/b", parentBranch: "feat/a", prNumber: 2, position: 2, mergeable: false, mergeableState: "dirty" });
+  const bottom = layer({ branch: "feat/a", parentBranch: "mg-stack-79", prNumber: 1, position: 1, state: "merged" });
+  const s = unitStack([bottom, dirty]);
+  const conflict = stackBlockers(s);
+  assert.equal(conflict.repair?.kind, "merge_conflict");
+  assert.equal(conflict.repair && "liveParent" in conflict.repair ? conflict.repair.liveParent : undefined, "mg-stack-79");
+  const ci = stackBlockers(stack([layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } })]));
+  assert.deepEqual(ci.repair && { kind: ci.repair.kind, branch: ci.repair.branch, failingCheck: "failingCheck" in ci.repair ? ci.repair.failingCheck : null },
+    { kind: "ci_failure", branch: "feature", failingCheck: "lint" });
+  assert.match(ci.repair!.steps, /gh run view <run-id> --log-failed/);
+  const held = stackBlockers(stack([layer({ ciStatus: "failure", cycloneStatus: "patching" })]));
+  assert.equal(held.attention, null);
+  assert.equal(held.repair, null);
+  assert.equal(stackBlockers(stack([layer({ draft: true })])).repair, null);
+});
+
+test("a missing land PR is not raised while the gate only waits, on an open layer, or once the unit is finished", () => {
+  const merged = layer({ state: "merged", prNumber: 42, position: 1 });
+  const reason = "landing blocked: land_pr_unavailable: Validation Failed: head invalid";
+  const quiet = (s: StackDto) => assert.equal(stackBlockers(s).attention, null);
+  quiet(unitStack([merged], { state: "growing", landingBlockReason: "landing blocked: ci_pending on land PR #2874" }));
+  quiet(unitStack([merged], { state: "growing", landingBlockReason: null }));
+  quiet(unitStack([merged], { state: "landed", landingBlockReason: reason }));
+  quiet(unitStack([merged], { state: "abandoned", landingBlockReason: reason }));
+  quiet({ ...unitStack([merged], { state: "growing", landingBlockReason: reason }), archivedAt: "2026-10-02T00:00:00Z" });
+  quiet(unitStack([merged, layer({ prNumber: 43, position: 2 })], { state: "growing", landingBlockReason: reason }));
+  quiet(unitStack([merged], { state: "growing", landPrNumber: 2874, landingBlockReason: reason,
+    landPr: layer({ branch: "mg-stack-79", prNumber: 2874, position: 2, state: "merged" }) }));
+  const open = layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 2 });
+  assert.equal(stackBlockers(unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: open, landingBlockReason: reason }))
+    .repair?.kind, undefined);
+});
+
+test("a failed land gate on a land PR that Cyclone is patching holds in progress with no repair", () => {
+  const land = layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 1, cycloneStatus: "patching" });
+  const blockers = stackBlockers(unitStack([land], { state: "landing", landPrNumber: 2874,
+    landingBlockReason: "landing blocked: ci_failure on land PR #2874" }));
+  assert.equal(blockers.attention, null);
+  assert.equal(blockers.repair, null);
+  assert.deepEqual(blockers.busy.map((entry) => entry.agent), ["cyclone"]);
+});
+
+test("the unit land PR on the owned trunk gets the same repair as any layer, against its base", () => {
+  const land = layer({ branch: "mg-stack-7", parentBranch: "main", prNumber: 90, position: Number.MAX_SAFE_INTEGER,
+    ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "ci/test" } });
+  const s = { ...unitStack([], { branch: "mg-stack-7", state: "landing", landPrNumber: 90, landPr: land }), trunkBranch: "mg-stack-7" };
+  const ci = stackBlockers(s);
+  assert.equal(ci.attention?.prNumber, 90);
+  assert.equal(ci.repair?.kind, "ci_failure");
+  assert.equal(ci.repair?.branch, "mg-stack-7");
+  assert.equal(ci.repair?.kind === "ci_failure" ? ci.repair.failingCheck : null, "ci/test");
+  const dirty = stackBlockers({ ...s, unit: { ...s.unit!, landPr: { ...land, ciStatus: "success", checks: null, mergeable: false, mergeableState: "dirty" } } });
+  assert.match(dirty.attention?.blocker ?? "", /^Merge conflicts/);
+  assert.equal(dirty.repair?.kind, "merge_conflict");
+  assert.equal(dirty.repair?.branch, "mg-stack-7");
+  assert.equal(dirty.repair?.kind === "merge_conflict" ? dirty.repair.liveParent : null, "main");
+  assert.match(dirty.repair?.steps ?? "", /^Merge main into mg-stack-7: .*ordinary git push \(no force\)/);
+});
+
+test("a promoted member whose stack row reconcile dropped is never the live parent", () => {
+  const l2 = layer({ branch: "ms/l2", parentBranch: "mg-stack-7", prNumber: 2, position: 2, state: "conflict",
+    restackError: { kind: "rebase_conflict", detail: "conflict in a.ts", headSha: HEAD, attemptedAt: "", attempts: 1, backupRef: null,
+      from: { branch: "ms/l1", oldSha: NEXT } } });
+  const s = unitStack([l2], { branch: "mg-stack-7", members: [{ prNumber: 1, branch: "ms/l1", position: 1,
+    promotedHeadSha: HEAD, promotedAt: "", seamState: "approved", seamReviewedSha: null, openedAt: null, mergedAt: null,
+    closedAt: null, additions: null, deletions: null, openAdditions: null, openDeletions: null }] });
+  assert.equal(conflictLiveParent(s, l2), "mg-stack-7");
+});
+
+test("the agents-busy hold names exactly the blockers no agent run clears", () => {
+  const expected: Record<StackBlockerReason, boolean> = {
+    restack_conflict: true,
+    restack_failed: true,
+    draft_pr: true,
+    merge_conflict: true,
+    ci_failed: false,
+    vortex_failed: false,
+    vortex_out_of_quota: true,
+    vortex_skipped: true,
+    vortex_findings_need_person: false,
+    seam_failed: false,
+    seam_findings: false,
+    seam_not_running: true,
+    seam_review_stuck: true,
+    seam_rereview_not_running: true,
+    seam_verdict_stale: true,
+    unit_abandoned: true,
+    land_gate: false,
+    bounce: false,
+    auto_land_off: false,
+    auto_land_switched_off: false,
+    auto_land_ci_pending: false,
+    auto_land_members_remaining: false,
+    auto_land_vortex_wait: false,
+    auto_land_promote_failed: false,
+    auto_land_ci_unreadable: false,
+    auto_land_waited: false,
+    queue_stalled: false,
+    cyclone_stalled: false,
+    land_pr_missing: false,
+  };
+  for (const reason of Object.keys(expected) as StackBlockerReason[]) {
+    assert.equal(agentsCannotClear(reason), expected[reason], reason);
+  }
+});
+
+test("attention, held and issues carry only the published blocker fields", () => {
+  const published = ["blocker", "bounceKind", "headSha", "prNumber"];
+  const plain = stackBlockers(stack([layer(dirtyMain)]));
+  assert.deepEqual(Object.keys(plain.attention ?? {}).sort(), published);
+  const held = stackBlockers(stack([layer({ ...dirtyMain, ...cycloneBusy })]));
+  assert.deepEqual(Object.keys(held.held ?? {}).sort(), ["actAfter", ...published, "waitingOn"].sort());
+  for (const issue of held.issues) assert.deepEqual(Object.keys(issue).sort(), published);
+});
+
+test("autoResolveActive is off for the land PR, with the toggle off, and after a handoff at the head", () => {
+  const plain = layer();
+  assert.equal(autoResolveActive(autoResolveOn([plain]), plain), true);
+  assert.equal(autoResolveActive(stack([plain]), plain), false);
+  assert.equal(autoResolveActive(autoResolveOn([plain]), layer(conflictHandoff())), false);
+  assert.equal(autoResolveActive(autoResolveOn([plain]), layer({ cycloneConflictHandoff: { headSha: NEXT, reason: "x", at: null } })), true);
+  const land = { ...unitStack([plain], { landPrNumber: 42 }), cycloneConflictOff: undefined };
+  assert.equal(autoResolveActive(land, plain), false);
+  assert.equal(agentsCannotClear("merge_conflict", autoResolveOn([plain]), plain), false);
+  assert.equal(agentsCannotClear("restack_conflict", autoResolveOn([plain]), plain), false);
+  assert.equal(agentsCannotClear("restack_failed", autoResolveOn([plain]), plain), true);
+  assert.equal(agentsCannotClear("merge_conflict", land, plain), true);
+});
+
+test("a CI handoff never changes the findings or conflict handoffs, and ci_failed stays agent-clearable", () => {
+  assert.equal(stackBlockers(stack([changesRequested(ciHandoff())])).attention, null);
+  assert.equal(stackBlockers(autoResolveOn([layer({ ...restackConflict, ...ciHandoff() })])).repair?.kind, "restack_conflict");
+  const conflictRepair = stackBlockers(autoResolveOn([layer({ ...restackConflict, ...ciHandoff() })])).repair;
+  assert.equal(conflictRepair?.kind === "restack_conflict" ? conflictRepair.note : "", undefined);
+  assert.equal(agentsCannotClear("ci_failed", stack([layer(redCi)]), layer(redCi)), false);
+  const held = stackBlockers(stack([layer({ ...redCi, ...vortexBusy, ...ciHandoff() })]));
+  assert.equal(held.attention, null);
+  assert.equal(held.held, null);
+});
+
+test("autoFixCiActive is off for the land PR, with the toggle off, and after a CI handoff at the head", () => {
+  const plain = layer();
+  assert.equal(autoFixCiActive(stack([plain]), plain), true);
+  assert.equal(autoFixCiActive(autoFixCiOff([plain]), plain), false);
+  assert.equal(autoFixCiActive(stack([plain]), layer(ciHandoff())), false);
+  assert.equal(autoFixCiActive(stack([plain]), layer({ cycloneCiHandoff: { headSha: NEXT, reason: "x", at: null } })), true);
+  assert.equal(autoFixCiActive(stack([plain]), layer(conflictHandoff())), true);
+  assert.equal(autoFixCiActive(unitStack([plain], { landPrNumber: 42 }), plain), false);
+});
+
+type Blockers = ReturnType<typeof stackBlockers>;
+
+type BlockerRow = {
+  label: string;
+  stack: StackDto;
+  entries?: MergeQueueEntryDto[];
+  now?: number;
+  blocker?: string | RegExp | null;
+  attention?: Blockers["attention"];
+  prNumber?: number;
+  headSha?: string;
+  bounceKind?: string | null;
+  repair?: string | null;
+  handoff?: string;
+  held?: string | null;
+  actAfter?: string;
+  steps?: RegExp[];
+  notSteps?: RegExp[];
+  check?: (result: Blockers) => void;
+};
+
+function assertBlockerRows(rows: BlockerRow[]): void {
+  for (const row of rows) {
+    const result = stackBlockers(row.stack, row.entries ?? [], {}, row.now ?? Date.now());
+    const label = row.label;
+    if (row.blocker === null) assert.equal(result.attention, null, label);
+    else if (typeof row.blocker === "string") assert.equal(result.attention?.blocker, row.blocker, label);
+    else if (row.blocker) assert.match(result.attention?.blocker ?? "", row.blocker, label);
+    if (row.attention !== undefined) assert.deepEqual(result.attention, row.attention, label);
+    if (row.prNumber !== undefined) assert.equal(result.attention?.prNumber, row.prNumber, label);
+    if (row.headSha !== undefined) assert.equal(result.attention?.headSha, row.headSha, label);
+    if (row.bounceKind !== undefined) assert.equal(result.attention?.bounceKind, row.bounceKind, label);
+    if (row.repair !== undefined) assert.equal(result.repair?.kind ?? null, row.repair, label);
+    if (row.handoff !== undefined) {
+      assert.equal(result.repair?.kind === "vortex_findings" ? result.repair.handoff : null, row.handoff, label);
+    }
+    if (row.held === null) assert.equal(result.held, null, label);
+    else if (row.held !== undefined) assert.equal(result.held?.blocker, row.held, label);
+    if (row.actAfter !== undefined) assert.equal(result.held?.actAfter, row.actAfter, label);
+    for (const pattern of row.steps ?? []) assert.match(result.repair?.steps ?? "", pattern, label);
+    for (const pattern of row.notSteps ?? []) assert.doesNotMatch(result.repair?.steps ?? "", pattern, label);
+    row.check?.(result);
+  }
+}
+
+test("Auto land's recorded wait is a wait until it means attention, then names the blocker and its repair (#3453)", () => {
+  const late = 120 * MINUTE;
+  const land2874 = layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 2, ciStatus: "pending" });
+  const merged = layer({ state: "merged", prNumber: 42, position: 1 });
+  const landCiPending: StackDto = {
+    ...unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: land2874,
+      landingBlockReason: "landing blocked: ci_pending on land PR #2874" }),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "ci_pending", prNumber: 2874, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: null },
+  };
+  const landVortexWait: StackDto = {
+    ...unitStack([layer({ branch: "mg-land-79", parentBranch: "main", prNumber: 2874, position: 1 })], { state: "growing", landPrNumber: 2874 }),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "vortex_not_green", prNumber: 2874, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: null },
+  };
+  const landedWait: StackDto = {
+    ...unitStack([merged], { state: "growing" }),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "trunk_in_land_target_without_land_pr", prNumber: null, headSha: NEXT,
+      since: new Date(0).toISOString(), attempts: null, detail: null },
+  };
+  const strayDetail = "PR #4 is still open on mg-stack-79 and is not a layer of this stack: close it, retarget it or adopt it";
+  const stray: StackDto = {
+    ...unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 2 }) }),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "members_remaining", prNumber: 2874, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: strayDetail },
+  };
+  const child = layer({ branch: "child", parentBranch: "feature", prNumber: 43, position: 1, headSha: NEXT, mergeableHeadSha: NEXT });
+  const stalledNow = Date.now();
+  const throttledNow = Date.parse("2026-11-20T16:18:30Z");
+  const notGreenFindings = throttledWaitStack({ vortexStatus: "findings", cycloneHandoff: null, agentRuns: [] });
+  const waitedWords = [
+    ["stack_dirty", "this layer is not clean (it has a conflict or needs a restack)"],
+    ["mergeability_unknown", "GitHub has not said whether this PR can merge into its base"],
+    ["must_consolidate", "this PR's base is not the stack's land target, and the stack has no review unit to promote it into"],
+    ["missing_head", "GitHub returned no head commit for this PR"],
+    ["github_unreadable", "Mergestorm cannot read this PR from GitHub"],
+    ["parked_base", "this PR's base is a parked branch (mg-park-*) and has not been moved back"],
+    ["land_pr_push_unreviewed", "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head"],
+    ["land_pr_head_unexplained", "GitHub's activity list for the stack trunk does not show the push that made the land PR head"],
+    ["some_new_token", "some new token"],
+    ["cyclone_failed", "cyclone failed"],
+  ] as const;
+  const unreadable = [
+    ["check_runs_unreadable", "the check runs", /Checks: read on owner\/repo/],
+    ["commit_statuses_unreadable", "the commit statuses", /Commit statuses: read on owner\/repo/],
+    ["ci_unreadable", "the check runs and commit statuses", /Checks: read and Commit statuses: read on owner\/repo/],
+  ] as const;
+  assertBlockerRows([
+    ...waitedWords.flatMap(([reason, words]): BlockerRow[] => [
+      { label: `${reason} at 44m`, stack: waiting(reason), now: 44 * MINUTE, blocker: null },
+      { label: `${reason} at 50m`, stack: waiting(reason), now: 50 * MINUTE, blocker: `Auto land has waited 50m: ${words}`,
+        prNumber: 42, repair: "auto_land_waiting",
+        steps: reason === "cyclone_failed" ? [] : [/Run mg stack status stack and read what it shows for #42/, /tell the human what Auto land is waiting for and since when/],
+        check: (result) => assert.equal(result.repair?.kind === "auto_land_waiting" ? result.repair.reason : null, reason) },
+    ]),
+    ...unreadable.map(([reason, what, permission]): BlockerRow => ({
+      label: `${reason} refused`, stack: waiting(reason, { detail: "HTTP 403" }), now: MINUTE,
+      blocker: `Mergestorm cannot read ${what} on this head (HTTP 403) — Auto land cannot tell whether CI passed`,
+      repair: "ci_unreadable", steps: [permission, /do not patch or push for this/],
+    })),
+    { label: "unreadable 502 at 9m", stack: waiting("check_runs_unreadable", { detail: "HTTP 502" }), now: 9 * MINUTE, blocker: null },
+    { label: "unreadable without detail at 9m", stack: waiting("check_runs_unreadable"), now: 9 * MINUTE, blocker: null },
+    { label: "unreadable 502 at 11m", stack: waiting("check_runs_unreadable", { detail: "HTTP 502" }), now: 11 * MINUTE,
+      blocker: "Mergestorm cannot read the check runs on this head (HTTP 502) — Auto land cannot tell whether CI passed", repair: "ci_unreadable" },
+    { label: "unreadable 404 at once", stack: waiting("check_runs_unreadable", { detail: "HTTP 404" }), now: MINUTE, repair: "ci_unreadable" },
+    { label: "ci_pending at 10m", stack: waiting("ci_pending"), now: 10 * MINUTE, blocker: null,
+      check: (result) => assert.deepEqual(result.issues, []) },
+    { label: "ci_pending at 50m", stack: waiting("ci_pending"), now: 50 * MINUTE,
+      attention: { prNumber: 42, headSha: HEAD, bounceKind: null,
+        blocker: "CI pending for 50m — a check on this head has not finished, so Auto land will not queue it" },
+      repair: "ci_pending", steps: [/gh run rerun/] },
+    { label: "land PR ci_pending at 10m", stack: landCiPending, now: 10 * MINUTE, blocker: null,
+      check: (result) => assert.deepEqual(result.landGatePending,
+        { prNumber: 2874, headSha: HEAD, reason: "landing blocked: ci_pending on land PR #2874" }) },
+    { label: "land PR ci_pending at 50m", stack: landCiPending, now: 50 * MINUTE,
+      attention: { prNumber: 2874, headSha: HEAD, bounceKind: null,
+        blocker: "CI pending for 50m — a check on this head has not finished, so Auto land will not queue it" },
+      repair: "ci_pending", steps: [/gh run list --branch mg-stack-79/],
+      check: (result) => assert.match(stackBlockersSummary(result.attention, result.issues, result.busy, result.landGatePending), /blocked: #2874 CI pending for 50m/) },
+    { label: "vortex_not_green at 20m", stack: waiting("vortex_not_green"), now: 20 * MINUTE, blocker: null },
+    { label: "vortex_not_green while Vortex reviews", stack: waiting("vortex_not_green", {}, [layer({ vortexStatus: "reviewing" })]), now: 40 * MINUTE,
+      blocker: null, check: (result) => assert.deepEqual(result.busy.map((entry) => entry.agent), ["vortex"]) },
+    { label: "vortex_not_green idle at 40m", stack: waiting("vortex_not_green"), now: 40 * MINUTE,
+      blocker: "No green Vortex review for 40m — Auto land is waiting for an approving Vortex review at this head", repair: "vortex_not_green" },
+    { label: "land PR Vortex wait at 29m", stack: landVortexWait, now: 29 * MINUTE, blocker: null },
+    { label: "land PR Vortex wait at 31m", stack: landVortexWait, now: 31 * MINUTE, blocker: /^No green Vortex review for 31m/, repair: "vortex_not_green",
+      check: (result) => assert.equal(result.repair?.prNumber, 2874) },
+    { label: "Governance-throttled Vortex wait", stack: throttledWaitStack({}), now: throttledNow,
+      attention: { prNumber: 289, headSha: HEAD, blocker: AUTO_LAND_VORTEX_THROTTLED_BLOCKER, bounceKind: null }, repair: "vortex_not_green",
+      check: (result) => assert.equal(result.repair?.prNumber, 289) },
+    { label: "unthrottled Vortex wait at once", stack: notGreenFindings, now: throttledNow, blocker: null },
+    { label: "unthrottled Vortex wait at 31m", stack: notGreenFindings, now: Date.parse("2026-11-20T16:48:30Z"), blocker: /^No green Vortex review for 31m/ },
+    { label: "throttle on an older head", now: throttledNow, blocker: null, stack: throttledWaitStack({
+      vortexReview: { status: "done", head_sha: NEXT, pass: 1, skip_reason: null, settled_at: null } as StackLayerDto["vortexReview"] }) },
+    { label: "young Cyclone patch", stack: waiting("vortex_not_green", {}, [stalledPatch(30, stalledNow)]), now: stalledNow, blocker: null,
+      check: (result) => assert.deepEqual(result.busy.map((entry) => entry.agent), ["cyclone"]) },
+    { label: "stalled Cyclone patch", stack: waiting("vortex_not_green", {}, [stalledPatch(80, stalledNow)]), now: stalledNow,
+      blocker: "Cyclone stalled: patching 0000000 for 80m with no push or result", repair: "cyclone_stalled",
+      steps: [/Patch the open Vortex findings at a{40} yourself/],
+      check: (result) => {
+        assert.deepEqual(result.busy, []);
+        assert.equal(result.repair?.kind === "cyclone_stalled" ? result.repair.runSha : null, OLDER);
+      } },
+    { label: "promote refused twice", stack: waiting("promote_merge_failed", { attempts: 2, detail: "Base branch was modified" }), now: MINUTE, blocker: null },
+    { label: "promote refused 3 times", stack: waiting("promote_merge_failed", { attempts: 3, detail: "Base branch was modified" }), now: MINUTE,
+      blocker: "Promote failed 3 times (merge_failed) — Auto land stopped retrying this head: Base branch was modified",
+      repair: "promote_failed", steps: [/mg stack set stack --auto-land off/],
+      check: (result) => {
+        assert.equal(result.repair?.kind === "promote_failed" ? result.repair.attempts : null, 3);
+        assert.match(stackBlockersSummary(result.attention, result.issues), /blocked: #42 Promote failed 3 times/);
+      } },
+    { label: "red CI that is also red on the base says so", now: MINUTE,
+      blocker: "CI failed — lint. lint is also failing on main at bbbbbbb, so this PR did not cause it.",
+      stack: waiting("ci_failure", { detail: "lint is also failing on main at bbbbbbb, so this PR did not cause it." },
+        [layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } })]) },
+    { label: "an Auto land CI wait carries the base note", now: MINUTE,
+      blocker: "CI failed — Auto land reads a failing check on GitHub at this head. lint is also failing on main at bbbbbbb, so this PR did not cause it.",
+      stack: waiting("ci_failure", { detail: "lint is also failing on main at bbbbbbb, so this PR did not cause it." }) },
+    { label: "wait on another head", stack: waiting("ci_failure", { headSha: NEXT }), now: late, blocker: null },
+    { label: "unarmed stack", stack: { ...waiting("ci_failure"), autoEnqueueWhenReady: false }, now: late, blocker: null },
+    { label: "archived stack", stack: { ...waiting("ci_failure"), archivedAt: "2026-10-02T00:00:00Z" }, now: late, blocker: null },
+    { label: "a wait on another PR", stack: waiting("stack_dirty", { prNumber: 41 }), now: late, blocker: null },
+    { label: "armed with no wait", stack: { ...stack(), autoEnqueueWhenReady: true }, now: late, blocker: null },
+    { label: "conflict wins over the wait", stack: waiting("ci_failure", {}, [layer({ state: "conflict" })]), now: MINUTE, blocker: "Conflict" },
+    { label: "red CI wins over the wait", now: MINUTE, blocker: "CI failed — lint",
+      stack: waiting("ci_failure", {}, [layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } })]) },
+    { label: "wait on the child of a clean bottom", stack: waiting("ci_failure", { prNumber: 43, headSha: NEXT }, [layer(), child]), now: MINUTE,
+      attention: { prNumber: 43, headSha: NEXT, bounceKind: null, blocker: "CI failed — Auto land reads a failing check on GitHub at this head" },
+      repair: "ci_failure",
+      check: (result) => {
+        assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: HEAD });
+        assert.equal(result.repair?.prNumber, 43);
+      } },
+    { label: "wait stored without a head", stack: waiting("conflict_unchanged", { headSha: null }), now: 50 * MINUTE, prNumber: 42, repair: "auto_land_waiting",
+      blocker: "Auto land has waited 50m: the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since" },
+    { label: "wait stored without a PR", stack: waiting("layer_without_pr", { prNumber: null, headSha: null }), now: 50 * MINUTE, prNumber: 42,
+      blocker: "Auto land has waited 50m: a layer of this stack has no pull request" },
+    { label: "land target wait at 10m", stack: landedWait, now: 10 * MINUTE, blocker: null },
+    { label: "land target wait at 50m", stack: landedWait, now: 50 * MINUTE, repair: "auto_land_waiting",
+      attention: { prNumber: 42, headSha: HEAD, bounceKind: null,
+        blocker: "Auto land has waited 50m: the stack's commits are already in the land target, but no merged land PR was found" } },
+    { label: "stray PR on the stack branch", stack: stray, now: MINUTE, repair: "members_remaining",
+      attention: { prNumber: 2874, headSha: HEAD, bounceKind: null, blocker: `The land PR cannot be queued: ${strayDetail}` },
+      steps: [/do not patch or push for this\. Close that PR, retarget it to another base, or adopt it into the stack/,
+        /a draft PR or a PR from a fork cannot be adopted, so close or retarget it/],
+      check: (result) => assert.equal(result.repair?.kind === "members_remaining" ? result.repair.detail : null, strayDetail) },
+    { label: "token-shaped stray detail", stack: { ...stray, autoLandWait: { ...stray.autoLandWait!, detail: "members_remaining: #4, #5 still open" } },
+      now: MINUTE, blocker: "The land PR cannot be queued: members_remaining: #4, #5 still open", repair: "members_remaining" },
+    { label: "stray wait with no detail", stack: { ...stray, autoLandWait: { ...stray.autoLandWait!, detail: null } }, now: MINUTE, repair: "members_remaining",
+      blocker: "The land PR cannot be queued: a PR that is not a layer of this stack is still open on the stack branch" },
+  ]);
+});
+
+test("Vortex findings are attention only once nothing will patch them, with the Cyclone hand-off in the repair", () => {
+  const findingsBlocker = "Vortex findings need a person";
+  const handoffAt = (reason: string, headSha = HEAD) => ({ cycloneHandoff: { headSha, reason, at: null } });
+  const cleanTwo = () => stack8Layer({ prNumber: 1088, position: 1, branch: "mac/two", headSha: H2, parentBranch: "mac/one" });
+  const stack8With = (overrides: Partial<StackDto>, second: StackLayerDto | null, third: StackLayerDto) => {
+    const base = stack8(overrides);
+    if (second) base.layers[1] = second;
+    base.layers[2] = third;
+    return base;
+  };
+  const patchable = { autoLandWait: null, cyclonePatchOff: undefined, autoPatchOverride: null };
+  const thirdWith = (reason: string) => findings(1089, 2, "mac/three", H3, "mg-park-8-g1", "reviewed", { cycloneHandoff: { headSha: H3, reason, at: null } });
+  const onH3 = { prNumber: 1089, headSha: H3, blocker: VORTEX_FINDINGS_NEED_PERSON, bounceKind: null };
+  const noIssues = (result: Blockers) => assert.deepEqual(result.issues, []);
+  const unsettled = reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false });
+  unsettled.vortexReview = { ...unsettled.vortexReview!, settled_at: null };
+  const heldDetail = "rewrites existing test assertions (src/a.test.ts: changes a test's inputs, not its assertions)";
+  const leftReasons = ["fix_held", "left_for_human", "failed", "infra_failure", "patch_job_lost", "pr_state_unavailable", "vortex_patch_cap",
+    "unsupported_language", "credits_exhausted", "no_billing", "policy_owner_changed", "push_blocked_by_rules"];
+  const plainWords = [
+    ["infra_failure", /Cyclone could not start the patch: GitHub sign-in, comment load or checkout kept failing/],
+    ["no_changes", /Cyclone found nothing to change for these findings/],
+    ["credits_exhausted", /the account is out of standard credits this month/],
+    ["no_billing", /the account has no billing set up/],
+    ["unsupported_language", /the findings are in a language Cyclone does not patch/],
+    ["policy_owner_changed", /the stack's owner changed while the patch was queued/],
+    ["patch_job_lost", /Cyclone's patch job was lost before it finished/],
+    ["run_deadline", /Cyclone's patch ran past its time limit and stopped without pushing/],
+    ["push_blocked_by_rules", /GitHub refused Cyclone's push by this repository's rules; add the Mergestorm Cyclone app to their bypass list/],
+  ] as const;
+  const patchOffWords = [
+    ["account_auto_patch_off", /auto-patch is off for the account/],
+    ["repo_auto_patch_off", /auto-patch is off for this repository and this stack does not turn it on/],
+    ["repo_setting_unavailable", /repository's auto-patch setting could not be read/],
+    ["cyclone_not_connected", /Cyclone is not connected to this repo/],
+    ["stack_auto_patch_off", /auto-patch is off for this stack/],
+  ] as const;
+  const mayPatch = { headSha: HEAD, reason: "vortex_patch_cap", at: null };
+  assertBlockerRows([
+    { label: "comment verdict handed to a person", stack: stack8With({ autoLandWait: null }, cleanTwo(), thirdWith("failed")), now: NOW, attention: onH3 },
+    ...["auto_patch_off", "no_changes"].map((reason): BlockerRow => ({
+      label: `Important findings Cyclone declined (${reason})`, stack: stack8With(patchable, cleanTwo(), thirdWith(reason)), now: NOW, attention: onH3 })),
+    { label: "Important findings under a Governance hold", stack: stack8With(patchable, cleanTwo(), thirdWith("hold")), now: NOW, blocker: null, check: noIssues },
+    { label: "request_changes Cyclone may still patch", now: NOW, blocker: null, check: noIssues,
+      stack: stack8With(patchable, null, stack8Layer({ prNumber: 1089, position: 2, branch: "mac/three", headSha: H3, parentBranch: "mg-park-8-g1" })) },
+    { label: "failed Cyclone check with no handoff row", stack: stack([reviewedAt("changes_requested", { cycloneStatus: "failed" })]), now: settledPlus(1),
+      blocker: VORTEX_FINDINGS_NEED_PERSON, repair: "vortex_findings", handoff: "failed", steps: [/You fix them/] },
+    { label: "Cyclone never ran, 29m", stack: stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false })]), now: settledPlus(29), blocker: null },
+    { label: "Cyclone never ran, 30m", stack: stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false })]), now: settledPlus(30),
+      blocker: VORTEX_FINDINGS_NEED_PERSON, handoff: "not_run", steps: [/Cyclone has not run on this head in the 30 minutes since Vortex posted these findings/] },
+    ...[true, undefined].flatMap((settled): BlockerRow[] => [
+      { label: `request_changes settled ${settled}`, stack: stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: settled })]), now: settledPlus(120), blocker: null },
+      { label: `Important settled ${settled}`, stack: stack([reviewedAt("reviewed", { cycloneFindingsTakenAtHead: settled })]), now: settledPlus(120), blocker: null },
+    ]),
+    { label: "Important findings after a failed Cyclone check", stack: stack([reviewedAt("reviewed", { cycloneStatus: "failed" })]), now: settledPlus(1),
+      blocker: VORTEX_FINDINGS_NEED_PERSON, steps: [/Vortex left Important findings on/] },
+    { label: "Important findings Cyclone never ran, 29m", stack: stack([reviewedAt("reviewed", { cycloneFindingsTakenAtHead: false })]), now: settledPlus(29), blocker: null },
+    { label: "Important findings Cyclone never ran, 30m", stack: stack([reviewedAt("reviewed", { cycloneFindingsTakenAtHead: false })]), now: settledPlus(30),
+      blocker: VORTEX_FINDINGS_NEED_PERSON, handoff: "not_run" },
+    { label: "not run while patching", now: settledPlus(120), blocker: null,
+      stack: stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false, cycloneStatus: "patching" })]) },
+    { label: "not run on a throttled head", now: settledPlus(120), blocker: null,
+      stack: stack([reviewedAt("changes_requested", { cycloneFindingsTakenAtHead: false, vortexStatus: "throttled" })]) },
+    { label: "not run before the review settles", stack: stack([unsettled]), now: settledPlus(120), blocker: null },
+    ...leftReasons.flatMap((reason): BlockerRow[] => [
+      { label: `${reason} handoff on a settled review`, stack: stack([reviewedAt("reviewed", handoffAt(reason))]), now: settledPlus(1),
+        blocker: VORTEX_FINDINGS_NEED_PERSON,
+        steps: [/You fix them/, /Dismiss a finding you verified is wrong yourself: mg dismiss owner\/repo#42/], notSteps: [/tell the human/] },
+      { label: `${reason} handoff on Important findings`, stack: stack([importantFindings(handoffAt(reason))]), now: 0,
+        blocker: findingsBlocker, prNumber: 42, repair: "vortex_findings", handoff: reason, steps: [/Vortex left Important findings on/] },
+    ]),
+    ...["vortex_patch_cap", "hold", "auto_patch_off", "no_billing", "pr_state_unavailable"].map((reason): BlockerRow => ({
+      label: `${reason} handoff on changes requested`, stack: stack([changesRequested(handoffAt(reason))]), now: 0,
+      blocker: findingsBlocker, prNumber: 42, repair: "vortex_findings", handoff: reason, steps: [/repos\/owner\/repo\/pulls\/42\/reviews/] })),
+    ...plainWords.map(([reason, words]): BlockerRow => ({
+      label: `${reason} in plain words`, stack: stack([changesRequested(handoffAt(reason))]), repair: "vortex_findings", steps: [words] })),
+    ...patchOffWords.map(([reason, words]): BlockerRow => ({
+      label: `Cyclone will not patch (${reason})`, stack: { ...stack([changesRequested()]), cyclonePatchOff: reason }, now: 0,
+      blocker: findingsBlocker, repair: "vortex_findings", handoff: reason, steps: [words] })),
+    { label: "a held fix names the hold", stack: stack([importantFindings({ cycloneHandoff: { headSha: HEAD, reason: "fix_held", at: null, detail: heldDetail } })]),
+      now: 0, handoff: "fix_held", notSteps: [/patch failed/],
+      check: (result) => assert.ok((result.repair?.steps ?? "").includes(`Cyclone left them undone (Cyclone wrote a fix and held it on purpose, so it pushed nothing: ${heldDetail})`)) },
+    { label: "a plain failure says nothing was pushed", stack: stack([importantFindings(handoffAt("failed"))]), now: 0,
+      check: (result) => assert.ok((result.repair?.steps ?? "").includes("(Cyclone's patch failed, so it pushed nothing)")) },
+    { label: "throttled head Cyclone held while Auto land waits on Vortex", now: 0,
+      stack: { ...stack([changesRequested({ vortexStatus: "throttled", ...handoffAt("hold") })]), autoEnqueueWhenReady: true,
+        autoLandWait: { reason: "vortex_not_green", prNumber: 42, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: null } },
+      blocker: findingsBlocker, prNumber: 42, repair: "vortex_findings", handoff: "hold" },
+    { label: "Important findings with auto-patch overridden off", stack: { ...stack([importantFindings()]), autoPatchOverride: false }, blocker: findingsBlocker },
+    { label: "Important findings with account auto-patch off", stack: { ...stack([importantFindings()]), cyclonePatchOff: "account_auto_patch_off" }, blocker: findingsBlocker },
+    ...["no_changes", "auto_patch_off"].map((reason): BlockerRow => ({
+      label: `Important findings left (${reason})`, stack: stack([importantFindings(handoffAt(reason))]), blocker: findingsBlocker })),
+    { label: "Important findings Cyclone may patch", stack: stack([importantFindings()]), blocker: null },
+    { label: "Important findings under hold", stack: stack([importantFindings(handoffAt("hold"))]), blocker: null },
+    { label: "Important findings left at an older head", stack: stack([importantFindings(handoffAt("failed", OLDER))]), blocker: null },
+    { label: "approved review with a handoff", blocker: null,
+      stack: stack([layer({ vortexStatus: "all_clear", reviewStatus: "approved", vortexReview: done(HEAD), ...handoffAt("failed") })]) },
+    { label: "throttled with no handoff", stack: stack([changesRequested({ vortexStatus: "throttled" })]), blocker: null },
+    { label: "throttled with an older hold", stack: stack([changesRequested({ vortexStatus: "throttled", ...handoffAt("hold", OLDER) })]), blocker: null },
+    { label: "throttled hold while Cyclone patches", blocker: null,
+      stack: stack([changesRequested({ vortexStatus: "throttled", ...handoffAt("hold"), cycloneStatus: "patching" })]) },
+    { label: "throttled approved with a hold", blocker: null,
+      stack: stack([layer({ vortexStatus: "throttled", reviewStatus: "approved", vortexReview: done(HEAD), ...handoffAt("hold") })]) },
+    { label: "throttled Important findings under hold", stack: stack([importantFindings({ vortexStatus: "throttled", ...handoffAt("hold") })]), blocker: null },
+    { label: "throttled Important findings left for a person", blocker: findingsBlocker,
+      stack: stack([importantFindings({ vortexStatus: "throttled", ...handoffAt("left_for_human") })]) },
+    { label: "throttled with account auto-patch off", blocker: findingsBlocker,
+      stack: { ...stack([changesRequested({ vortexStatus: "throttled" })]), cyclonePatchOff: "account_auto_patch_off" } },
+    { label: "auto-patch overridden off with no Cyclone row", stack: { ...stack([changesRequested()]), autoPatchOverride: false }, blocker: findingsBlocker },
+    { label: "no Cyclone row with auto-patch on", stack: stack([changesRequested()]), blocker: null },
+    { label: "Cyclone will not patch but is working the PR", blocker: null,
+      stack: { ...stack([changesRequested({ cycloneStatus: "patching" })]), cyclonePatchOff: "account_auto_patch_off" } },
+    ...[
+      changesRequested({ cycloneHandoff: { ...mayPatch, headSha: NEXT } }),
+      changesRequested({ cycloneHandoff: null }),
+      changesRequested({ cycloneHandoff: mayPatch, reviewStatus: "approved" }),
+      changesRequested({ cycloneHandoff: mayPatch, vortexStatus: "all_clear" }),
+      changesRequested({ cycloneHandoff: mayPatch, vortexReview: done(NEXT) }),
+      changesRequested({ cycloneHandoff: mayPatch, vortexReview: reviewing(HEAD) }),
+      changesRequested({ cycloneHandoff: mayPatch, cycloneStatus: "patching" }),
+    ].map((candidate): BlockerRow => ({ label: JSON.stringify(candidate), stack: stack([candidate]), blocker: null })),
+    { label: "red CI wins over findings left for a person", stack: stack([changesRequested({ ...handoffAt("hold"), ...redCi })]), blocker: "CI failed — lint" },
+    { label: "a failed Cyclone run does not change the findings blocker",
+      stack: stack([changesRequested({ ...handoffAt("hold"), agentRuns: [{ agent: "cyclone", status: "failed", sha: HEAD }] })]),
+      check: (result) => assert.equal(result.attention?.blocker, stackBlockers(stack([changesRequested(handoffAt("hold"))])).attention?.blocker) },
+    { label: "a conflict handoff is not a findings handoff", stack: autoResolveOn([changesRequested(conflictHandoff())]), blocker: null },
+    { label: "a findings handoff with auto-resolve on", stack: autoResolveOn([changesRequested(handoffAt("hold"))]), blocker: findingsBlocker },
+    { label: "#45 fix_held", now: settledPlus(1), prNumber: 45, repair: "vortex_findings",
+      stack: stack([reviewedAt("reviewed", { prNumber: 45, cycloneStatus: "held",
+        cycloneHandoff: { headSha: HEAD, reason: "fix_held", at: null, detail: "accounting parse failed" } })]) },
+    { label: "#1970 left_for_human", now: settledPlus(1), prNumber: 1970, repair: "vortex_findings",
+      stack: stack([reviewedAt("reviewed", { prNumber: 1970, ...handoffAt("left_for_human") })]) },
+    { label: "#1964 conflict with auto-resolve off", now: settledPlus(1), prNumber: 1964, repair: "merge_conflict",
+      stack: stack([layer({ prNumber: 1964, mergeable: false, mergeableState: "dirty" })], { cycloneConflictOff: "account_auto_resolve_off" }),
+      check: (result) => assert.match(result.repair && "note" in result.repair ? result.repair.note ?? "" : "", /auto-resolve conflicts is off for the account/) },
+  ]);
+});
+
+test("a bounce or a recorded Auto land off reason is attention only while it still blocks the head", () => {
+  const offAt = (reason: "bounced", entryId: string) => ({ reason, entryId, at: "2026-01-01T00:31:00Z" });
+  const later = disarmingBounce({ id: "later", state: "queued", enqueuedAt: "2026-01-01T00:05:00Z", bounceDetail: null, finishedAt: null });
+  const recorded = disarmingBounce({ id: "recorded", enqueuedAt: "2026-01-01T00:00:00Z" });
+  const newer = disarmingBounce({ id: "newer", enqueuedAt: "2026-01-01T00:05:00Z",
+    bounceReason: "ci_timeout", bounceDetail: { kind: "ci_timeout", prNumber: 42, headSha: NEXT, message: "timed out" } });
+  const strayMessage = "PR #4 is still open on mg-stack-79 and is not a layer of this stack: close it, retarget it or adopt it, then re-enqueue";
+  const noIssues = (result: Blockers) => assert.deepEqual(result.issues, []);
+  assertBlockerRows([
+    { label: "ci_timeout with pending checks", stack: stack([layer({ ciStatus: "pending", checks: pending })]), entries: [timeoutBounce()],
+      blocker: "CI timed out — Checks stayed in flight on aaaaaaa for 30 minutes", bounceKind: "ci_timeout" },
+    { label: "ci_timeout on a green head (#4582)", stack: stack([layer({ checks: green })]), entries: [timeoutBounce()], blocker: null },
+    { label: "ci_timeout on a green head with Auto land off (#4582)", entries: [timeoutBounce()],
+      stack: stack([layer({ checks: green })], { autoEnqueueWhenReady: false, autoLandOff: offAt("bounced", "bounce") }),
+      blocker: "Auto land off after ci_timeout bounce", bounceKind: "ci_timeout", repair: "auto_land_off",
+      steps: [/Every check on feature is green at this head now, so nothing needs a change: do not patch or push for it/], notSteps: [/Fix the cause/] },
+    { label: "ci_timeout on a green head re-armed", stack: stack([layer({ checks: green })], { autoEnqueueWhenReady: true }), entries: [timeoutBounce()], blocker: null },
+    { label: "ci_timeout with pending checks and Auto land off", entries: [timeoutBounce()],
+      stack: stack([layer({ ciStatus: "pending", checks: pending })], { autoEnqueueWhenReady: false, autoLandOff: offAt("bounced", "bounce") }),
+      bounceKind: "ci_timeout", notSteps: [/nothing needs a change/] },
+    ...([["cancelled", "its merge queue entry was cancelled"], ["watcher", "Mergestorm found nothing it could land"]] as const).map(([reason, why]): BlockerRow => ({
+      label: `switched off: ${reason}`, stack: offStack(reason), check: noIssues,
+      attention: { prNumber: 42, headSha: HEAD, blocker: `Auto land switched off: ${why}`, bounceKind: null },
+      repair: "auto_land_switched_off",
+      steps: [/do not patch or push for it/, /do not turn Auto land back on yourself/, /mg stack set stack --auto-land on\) only when they say so/] })),
+    ...(["user", "archive", "landed"] as const).map((reason): BlockerRow => ({ label: `switched off: ${reason}`, stack: offStack(reason), blocker: null })),
+    { label: "armed again", stack: offStack("cancelled", { autoEnqueueWhenReady: true }), blocker: null },
+    { label: "archived", stack: offStack("cancelled", { archivedAt: "2026-01-01T00:11:00Z" }), blocker: null },
+    { label: "a live blocker comes before the switched-off attention", stack: offStack("cancelled", { layers: [layer({ ciStatus: "failure" })] }),
+      check: (result) => {
+        assert.notEqual(result.attention, null);
+        assert.notEqual(result.repair?.kind, "auto_land_switched_off");
+        assert.doesNotMatch(result.attention?.blocker ?? "", /^Auto land switched off/);
+      } },
+    { label: "a newer enqueue after a disarming bounce", stack: disarmedStack(false), entries: [disarmingBounce(), later],
+      now: Date.parse("2026-01-01T00:06:00Z"), blocker: null, check: noIssues },
+    { label: "a recorded bounced reason names its entry", entries: [recorded, newer],
+      stack: { ...disarmedStack(false), autoLandOff: { reason: "bounced", entryId: "recorded", at: "2026-01-01T00:01:00Z" } },
+      blocker: "Auto land off after merge_failed bounce", bounceKind: "merge_failed" },
+    ...[
+      { reason: "user" as const, entryId: null, at: "2026-01-01T00:10:00Z" },
+      { reason: "archive" as const, entryId: null, at: "2026-01-01T00:10:00Z" },
+      { reason: "landed" as const, entryId: "other", at: "2026-01-01T00:10:00Z" },
+      null,
+    ].map((autoLandOff): BlockerRow => ({ label: `off reason ${JSON.stringify(autoLandOff)}`, stack: { ...disarmedStack(false), autoLandOff },
+      entries: [disarmingBounce()], blocker: null, check: noIssues })),
+    { label: "a recorded bounced reason whose entry is gone", entries: [disarmingBounce()], blocker: null, repair: null, check: noIssues,
+      stack: { ...disarmedStack(false), autoLandOff: { reason: "bounced", entryId: "gone", at: "2026-01-01T00:01:00Z" } } },
+    { label: "a merge_failed bounce for a stray PR", stack: stack(), entries: [bounce({ bounceDetail: { kind: "merge_failed", headSha: HEAD, message: strayMessage } })],
+      blocker: `merge failed — ${strayMessage}` },
+  ]);
+});
+
+test("an abandoned review unit is attention on its bottom PR with a unit_abandoned repair", () => {
+  const bottom = layer({ prNumber: 42, position: 1, branch: "feat/a", parentBranch: "main" });
+  const top = layer({ prNumber: 43, position: 2, branch: "feat/b", parentBranch: "feat/a", headSha: NEXT });
+  const abandoned = "Review unit abandoned: based on main";
+  assertBlockerRows([
+    { label: "two open PRs", stack: { ...unitStack([bottom, top], { state: "abandoned" }), trunkBranch: "main" },
+      prNumber: 42, blocker: abandoned, repair: "unit_abandoned",
+      steps: [/mg stack adopt owner\/repo#42/, /Ask the human/, /tell the human that mg stack adopt/] },
+    { label: "the next layer is the promote candidate", prNumber: 42, blocker: abandoned, repair: "unit_abandoned",
+      stack: unitStack([bottom, top], { state: "abandoned", members: [{
+        prNumber: 42, openedAt: null, mergedAt: null, closedAt: null, additions: null, deletions: null,
+        openAdditions: null, openDeletions: null, branch: "feat/a", position: 1, seamState: "none",
+        seamReviewedSha: null, promotedHeadSha: HEAD, promotedAt: "2026-10-02T00:00:00Z",
+      }] }),
+      check: (result) => assert.equal(result.currentCandidate?.prNumber, 43) },
+    { label: "one open PR left", stack: unitStack([bottom], { state: "abandoned" }), prNumber: 42, repair: "unit_abandoned",
+      steps: [/close and resubmit it/], notSteps: [/mg stack adopt/] },
+    { label: "a PR-less child", prNumber: 42, repair: "unit_abandoned",
+      stack: unitStack([bottom, layer({ prNumber: 0, position: 2, branch: "feat/b", parentBranch: "feat/a", headSha: NEXT })], { state: "abandoned" }) },
+    { label: "a live unit", stack: unitStack([bottom, top], { state: "growing" }), repair: null },
+  ]);
+});
+
+test("a merge queue entry is a named wait until it stalls, then attention with a plain repair", () => {
+  const fresh = bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(10) });
+  assertBlockerRows([
+    { label: "fresh queued entry", stack: stack(), entries: [fresh], now: QUEUE_NOW, blocker: null,
+      check: () => {
+        const wait = mergeQueueWait([fresh], QUEUE_NOW);
+        assert.equal(wait?.text, "Queued 10m in the merge queue, not picked up yet");
+        assert.equal(wait?.stalled, false);
+      } },
+    { label: "running past the stall threshold", stack: stack(), now: QUEUE_NOW,
+      entries: [bounce({ state: "running", bounceDetail: null, finishedAt: null, waitReason: "gh_error: Server Error, retry 2/3", claimedAt: minutesBefore(50) })],
+      blocker: "Merge queue stuck: Merge queue running for 50m: gh_error: Server Error, retry 2/3", repair: "queue_stalled",
+      steps: [/mg queue rm stack, then mg queue add stack/], check: (result) => assert.equal(result.queueWait, null) },
+    { label: "old queue progress", stack: stack(), now: QUEUE_NOW,
+      entries: [bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(50),
+        repoQueue: { queuedAhead: 0, progressAt: minutesBefore(300) } })],
+      blocker: "Merge queue stuck: Queued 50m in the merge queue, not picked up yet" },
+    { label: "running without a claim timestamp", stack: stack(), now: QUEUE_NOW, blocker: null,
+      entries: [bounce({ state: "running", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(90), claimedAt: null })],
+      check: (result) => assert.deepEqual(result.queueWait, {
+        prNumber: 42, headSha: HEAD, text: "Merge queue running for an unknown duration: no reason recorded", since: null, waitReason: null,
+      }) },
+    { label: "queued behind an entry of unknown age", stack: stack(), now: QUEUE_NOW, blocker: null,
+      entries: [bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(90),
+        aheadInRepo: { stackId: null, state: "running", claimedAt: null, waitReason: null } })],
+      check: (result) => {
+        assert.equal(result.queueWait?.text, "Queued 90m behind another user's stack, which has been running in the merge queue for an unknown duration");
+        assert.equal(result.queueWait?.since, null);
+      } },
+    { label: "queued behind another user's entry", stack: stack(), now: QUEUE_NOW,
+      entries: [bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(5),
+        aheadInRepo: { stackId: null, state: "running", claimedAt: minutesBefore(3), waitReason: null } })],
+      check: (result) => assert.equal(result.queueWait?.text, "Queued 5m behind another user's stack, which has been running in the merge queue for 3m") },
+  ]);
+});
+
+test("pending CI is attention only when Cyclone proved the runs cancelled and left it for a person", () => {
+  const cancelledChecks = (headSha: string) => ({ total: 1, success: 0, pending: 1, failure: 0, failingName: null, cancelledOnly: true, namedRunsCompleteHeadSha: headSha });
+  assertBlockerRows([
+    { label: "cancelled runs left for a person", stack: stack([layer({ ciStatus: "pending", checks: cancelledChecks(HEAD), ...ciHandoff("ci_rerun_exhausted") })]),
+      blocker: CI_DID_NOT_FINISH_BLOCKER, steps: [/gh run rerun <run-id>/],
+      check: (result) => assert.match(result.repair?.kind === "ci_failure" ? result.repair.note ?? "" : "", /left it for a person/) },
+    { label: "plain pending CI", stack: stack([layer({ ciStatus: "pending" })]), blocker: null },
+    { label: "pending CI with an older handoff", stack: stack([layer({ ciStatus: "pending", cycloneCiHandoff: { headSha: NEXT, reason: "x", at: null } })]), blocker: null },
+    ...[null, { total: 1, success: 0, pending: 1, failure: 0, failingName: null }, { total: 2, success: 0, pending: 2, failure: 0, failingName: null, cancelledOnly: false }]
+      .map((checks): BlockerRow => ({ label: `active or legacy pending CI ${JSON.stringify(checks)}`, blocker: null, repair: null,
+        stack: stack([layer({ ciStatus: "pending", checks, ...ciHandoff("ci_unverified") })]) })),
+    { label: "cancelled evidence from an older head", stack: stack([layer({ ciStatus: "pending", checks: cancelledChecks(NEXT), ...ciHandoff() })]), blocker: null },
+    ...[{ ...vortexBusy }, { agentsBusy: { vortex: false, cyclone: true, headSha: HEAD } }].map((busy): BlockerRow => ({
+      label: `cancelled CI while busy ${JSON.stringify(busy)}`, blocker: null,
+      stack: stack([layer({ ciStatus: "pending", checks: cancelledChecks(HEAD), ...ciHandoff(), ...busy })]) })),
+    { label: "a failed Vortex review with a cancelled CI handoff", blocker: "Review failed", repair: "vortex_failed",
+      stack: stack([layer({ ciStatus: "pending", vortexStatus: "failed", ...ciHandoff(), checks: cancelledChecks(HEAD) })]) },
+  ]);
+});
+
+test("Auto land's mergeability settle names a Merge state unknown issue only at that layer's head (#3020)", () => {
+  const unknown = layer({ mergeable: null, mergeableState: null, mergeableHeadSha: null });
+  assertBlockerRows([
+    { label: "settle at the head", stack: { ...stack([unknown]), autoEnqueueSettle: mergeabilitySettle(42, HEAD) }, blocker: null,
+      check: (result) => {
+        assert.deepEqual(result.issues, [{ prNumber: 42, headSha: HEAD, bounceKind: null,
+          blocker: "Merge state unknown vs main; Auto land is waiting for a mergeability verdict" }]);
+        assert.match(stackBlockersSummary(result.attention, result.issues), /issues: #42 Merge state unknown vs main; Auto land is waiting/);
+      } },
+    { label: "settle at an older head", stack: { ...stack([unknown]), autoEnqueueSettle: mergeabilitySettle(42, NEXT) },
+      check: (result) => assert.deepEqual(result.issues, []) },
+    { label: "an already pending layer", stack: { ...stack([layer({ mergeable: null, mergeableState: "pending", mergeableHeadSha: HEAD })]),
+      autoEnqueueSettle: mergeabilitySettle(42, HEAD) },
+      check: (result) => assert.deepEqual(result.issues.map((issue) => issue.blocker), ["Merge state unknown vs main"]) },
+    { label: "another settle action", stack: { ...stack([unknown]), autoEnqueueSettle: { ...mergeabilitySettle(42, HEAD), action: "ready" } },
+      check: (result) => assert.deepEqual(result.issues, []) },
+  ]);
+});
+
+test("seam and Vortex review states are attention, held or quiet by head and by what is running", () => {
+  const cyclonePatchingLayer = layer({ cycloneStatus: "patching", agentRuns: [{ agent: "cyclone", status: "patching", sha: HEAD }] });
+  const promoted = seamUnit(stack(), "findings", HEAD);
+  promoted.unit!.members[1] = { ...promoted.unit!.members[1]!, promotedHeadSha: HEAD };
+  const upstack = seamUnit(stack([layer(), layer({ prNumber: 43, position: 1, branch: "upper", parentBranch: "feature", headSha: NEXT })]), "none", null);
+  upstack.unit!.members.push({ prNumber: 43, promotedHeadSha: null, promotedAt: "2026-09-27T00:28:21Z", seamState: "findings", seamReviewedSha: NEXT } as UnitMember);
+  const quiet = (result: Blockers) => {
+    assert.equal(result.held, null);
+    assert.deepEqual(result.issues, []);
+  };
+  const failedReview = layer({
+    vortexStatus: "failed", reviewStatus: "changes_requested",
+    vortexReview: { status: "failed", skip_reason: null, pass: 1, head_sha: HEAD, phase: null, started_at: null, stoppable: false, source: "pr_reviews" },
+    cycloneHandoff: { headSha: HEAD, reason: "left_for_human", at: null },
+  });
+  assertBlockerRows([
+    { label: "seam findings at the head", stack: seamUnit(stack(), "findings", HEAD), now: 0,
+      blocker: "Seam findings", bounceKind: null, prNumber: 42, headSha: HEAD },
+    { label: "seam findings at an abbreviated head", stack: seamUnit(stack(), "findings", HEAD.slice(0, 7).toUpperCase()), now: 0, blocker: "Seam findings" },
+    ...[null, NEXT, HEAD].map((reviewed): BlockerRow => ({
+      label: `failed seam reviewed at ${reviewed}`, stack: seamUnit(stack(), "failed", reviewed), now: 0, blocker: "Seam review failed" })),
+    ...([["findings", NEXT], ["findings", null], ["approved", NEXT]] as const).map(([seamState, reviewed]): BlockerRow => ({
+      label: `${seamState} verdict for ${reviewed}`, stack: seamUnit(stack(), seamState, reviewed), now: 0,
+      blocker: "Seam verdict is for an older head, no review running", prNumber: 42, repair: "seam_review_stuck", steps: [/click Continue on the stack/] })),
+    ...([
+      ["reviewing", "Seam review stuck in reviewing, no review running"],
+      ["pending_rereview", "Seam re-review pending, no review running"],
+    ] as const).flatMap(([seamState, blocker]): BlockerRow[] => [
+      { label: `seam ${seamState} with no review running`, stack: seamUnit(stack(), seamState, NEXT), now: 0,
+        blocker, prNumber: 42, headSha: HEAD, repair: "seam_review_stuck",
+        steps: [new RegExp(`is ${seamState} but no seam review is queued or running`)] },
+      { label: `seam ${seamState} while its review runs`, stack: seamUnit(stack([layer(vortexBusy)]), seamState, NEXT), blocker: null, check: quiet },
+      { label: `seam ${seamState} while Cyclone patches`, stack: seamUnit(stack([cyclonePatchingLayer]), seamState, NEXT), now: 0,
+        blocker: null, held: blocker, actAfter: "agents_idle" },
+    ]),
+    ...["approved", "none"].map((seamState): BlockerRow => ({
+      label: `seam ${seamState} at the head`, stack: seamUnit(stack(), seamState, HEAD), now: 0, blocker: null, held: null })),
+    { label: "pending seam with no review running", stack: seamUnit(stack(), "pending", null), now: 0,
+      blocker: "Seam review pending, no review running", prNumber: 42, headSha: HEAD },
+    { label: "pending seam while Cyclone patches", stack: seamUnit(stack([cyclonePatchingLayer]), "pending", null), now: 0,
+      blocker: null, held: "Seam review pending, no review running", actAfter: "agents_idle",
+      check: (result) => assert.deepEqual(result.held?.waitingOn, ["cyclone"]) },
+    { label: "pending seam while its review runs", stack: seamUnit(stack([layer(vortexBusy)]), "pending", null), blocker: null, check: quiet },
+    ...[NEXT, null].map((reviewed): BlockerRow => ({
+      label: `seam findings at ${reviewed} while the re-review runs`, stack: seamUnit(stack([layer(vortexBusy)]), "findings", reviewed), blocker: null, check: quiet })),
+    { label: "stale approved seam after a review at the head", blocker: null,
+      stack: seamUnit(stack([layer({ vortexReview: { status: "done", skip_reason: null, pass: 1, head_sha: HEAD, phase: null,
+        started_at: null, stoppable: false, source: "pr_reviews" } })]), "approved", NEXT) },
+    { label: "seam findings before any member is promoted", stack: seamUnit(stack(), "findings", HEAD, []), now: 0, blocker: null, held: null },
+    { label: "seam findings on a promoted member", stack: promoted, now: 0, blocker: null, held: null },
+    { label: "seam findings on an upstack member", stack: upstack, now: 0, blocker: "Seam findings", prNumber: 43, headSha: NEXT,
+      check: (result) => {
+        assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: HEAD });
+        assert.deepEqual(result.issues, []);
+      } },
+    { label: "quota-skipped review at the head", stack: stack([layer({ vortexStatus: "skipped", vortexReview: quotaSkipped })]), now: 0,
+      blocker: "Review skipped, out of review quota", prNumber: 42, headSha: HEAD },
+    { label: "quota-skipped review while Cyclone patches", now: 0, blocker: null, held: "Review skipped, out of review quota", actAfter: "agents_idle",
+      stack: stack([layer({ vortexStatus: "skipped", vortexReview: quotaSkipped, cycloneStatus: "patching", agentRuns: [{ agent: "cyclone", status: "patching", sha: HEAD }] })]) },
+    ...([{ ...quotaSkipped, skip_reason: "head_superseded" }, { ...quotaSkipped, head_sha: NEXT }, { ...quotaSkipped, status: "reviewing" }] as const)
+      .map((review): BlockerRow => ({ label: JSON.stringify(review), stack: stack([layer({ vortexReview: review })]), blocker: null })),
+    { label: "incomplete review at an older head", blocker: null,
+      stack: stack([layer({ vortexStatus: "incomplete", vortexReview: { ...quotaSkipped, status: "done", skip_reason: null, head_sha: NEXT } })]) },
+    { label: "auto_review_off skip while Vortex works the head", blocker: null,
+      stack: stack([layer({ vortexStatus: "skipped", vortexReview: { ...quotaSkipped, skip_reason: "auto_review_off" }, agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] })]) },
+    { label: "incomplete review while it runs", blocker: null,
+      stack: stack([layer({ vortexStatus: "incomplete", vortexReview: { ...quotaSkipped, status: "reviewing", skip_reason: null } })]),
+      check: (result) => assert.deepEqual(result.busy, []) },
+    { label: "auto_review_off skip at an older head", blocker: null,
+      stack: stack([layer({ vortexStatus: "skipped", vortexReview: { ...quotaSkipped, skip_reason: "auto_review_off", head_sha: NEXT } })]) },
+    { label: "Review failed", stack: stack([layer({ vortexStatus: "failed" })]), blocker: "Review failed", repair: "vortex_failed",
+      steps: [/Run the review again with mergestorm pr owner\/repo#42 --start --head [0-9a-f]+ \(the MCP tool review_start_pr is the same start\), which prints whether Vortex started/, /a new commit pushed to feature also queues one\. If it fails again, tell the human/] },
+    { label: "a failed review with no retry ahead of Cyclone's handoff", stack: stack([failedReview]), now: settledPlus(1), blocker: "Review failed", repair: "vortex_failed" },
+    { label: "a failed review with a retry scheduled", now: settledPlus(1),
+      stack: stack([{ ...failedReview, vortexReview: { ...failedReview.vortexReview!, skip_reason: "retry_scheduled" } }]),
+      check: (result) => assert.notEqual(result.attention?.blocker, "Review failed") },
+  ]);
+});
+
+test("each layer shape is attention with the label the MCP tools show, and its repair", () => {
+  const restackError = (kind: "push_failed" | "checkout_failed" | "head_unresolved" | "retarget_failed", detail = "failure", attempts = 1) =>
+    ({ restackError: { kind, detail, headSha: HEAD, attemptedAt: "", attempts, backupRef: null } });
+  const directChild = (conflict: Partial<StackLayerDto>) => stack([layer(), layer({ prNumber: 43, position: 1, parentBranch: "feature", headSha: NEXT, ...conflict })]);
+  const noIssues = (result: Blockers) => assert.deepEqual(result.issues, []);
+  const reviewingNow: Partial<StackLayerDto> = { vortexStatus: "reviewing",
+    vortexReview: { status: "reviewing", head_sha: HEAD, pass: 1 } as StackLayerDto["vortexReview"],
+    agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] };
+  const notHeld = (result: Blockers) => {
+    assert.equal(result.held, null);
+    assert.deepEqual(result.busy, []);
+  };
+  assertBlockerRows([
+    { label: "conflicted non-adjacent child", now: 0, blocker: "Conflict", prNumber: 44, headSha: NEXT, check: noIssues,
+      stack: stack([
+        layer(),
+        layer({ prNumber: 43, position: 1, branch: "middle", parentBranch: "feature" }),
+        layer({ prNumber: 44, position: 2, parentBranch: "feature", headSha: NEXT, state: "conflict" }),
+      ]) },
+    ...[
+      { state: "conflict" as const },
+      { restackError: { kind: "rebase_conflict" as const, detail: "conflict", headSha: NEXT, attemptedAt: "", attempts: 1, backupRef: null } },
+    ].map((conflict): BlockerRow => ({ label: `conflicted direct child ${JSON.stringify(conflict)}`, stack: directChild(conflict), now: 0,
+      blocker: "Conflict", prNumber: 43, headSha: NEXT,
+      check: (result) => {
+        assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: HEAD });
+        assert.deepEqual(result.issues, []);
+      } })),
+    ...([
+      [{ state: "conflict" }, "Conflict"],
+      [{ draft: true }, "Draft PR"],
+      [{ mergeable: false }, "Merge conflicts vs main"],
+      [{ vortexStatus: "failed" }, "Review failed"],
+      [restackError("push_failed"), "Restack failed"],
+      [restackError("push_failed", "force-push failed: ! [remote rejected] b -> b (failure)", 3), "Restack failed"],
+      [restackError("checkout_failed"), "Restack failed"],
+      [restackError("head_unresolved"), "Restack failed"],
+    ] as [Partial<StackLayerDto>, string][]).map(([overrides, blocker]): BlockerRow => ({
+      label: `MCP label ${blocker} ${JSON.stringify(overrides)}`, stack: stack([layer(overrides)]), now: 0, blocker })),
+    ...(["checkout_failed", "head_unresolved", "retarget_failed"] as const).map((kind): BlockerRow => ({
+      label: `Restack failed (${kind})`, stack: stack([layer({ state: "needs_restack", ...restackError(kind, "boom") })]), now: 0,
+      blocker: "Restack failed", repair: "restack_failed",
+      steps: [new RegExp(`\\(${kind}: boom\\)`), /git merge origin\/main/, /clears Restack failed once the pushed head contains the tip of main/],
+      check: (result) => {
+        assert.equal(result.repair?.kind === "restack_failed" ? result.repair.liveParent : null, "main");
+        assert.equal(result.repair?.kind === "restack_failed" ? result.repair.restackKind : null, kind);
+      } })),
+    ...[1, 2].map((attempts): BlockerRow => ({
+      label: `retryable push failure at attempt ${attempts}`, now: 0, blocker: null, held: null,
+      stack: stack([layer({ state: "needs_restack", ...restackError("push_failed", "force-push failed: ! [remote rejected] b -> b (failure)", attempts) })]) })),
+    { label: "a merge conflict while Vortex reviews (#7010)", stack: stack([layer({ mergeable: false, mergeableState: "dirty", ...reviewingNow })]),
+      blocker: "Merge conflicts vs main", check: notHeld },
+    { label: "a restack conflict while Vortex reviews (#7010)", stack: stack([layer({ state: "conflict", ...reviewingNow })]), blocker: "Conflict", check: notHeld },
+    { label: "movement-lab#1896 while Vortex re-reviews a Cyclone push", prNumber: 1896, blocker: "Merge conflicts vs main", repair: "merge_conflict",
+      stack: stack([layer({ prNumber: 1896, branch: "ms/lod-workers", mergeable: false, mergeableState: "dirty", vortexStatus: "reviewing",
+        vortexReview: { status: "reviewing", head_sha: HEAD, pass: 2 } as StackLayerDto["vortexReview"],
+        agentRuns: [{ agent: "vortex", status: "reviewing", sha: HEAD }] })]) },
+    { label: "a Draft PR while Vortex reviews", stack: stack([layer({ draft: true, ...reviewingNow })]), blocker: null,
+      check: (result) => assert.deepEqual(result.held?.waitingOn, ["vortex"]) },
+  ]);
+});
+
+function incompleteAt(coverage: { reviewed: number; total: number; unreadable?: number; unread?: string[] }): StackLayerDto {
+  return layer({
+    vortexStatus: "incomplete",
+    vortexReview: { status: "done", skip_reason: null, pass: 1, head_sha: HEAD, phase: null, started_at: null,
+      stoppable: false, source: "pr_reviews", settled_at: SETTLED },
+    agentRuns: [{ agent: "vortex", status: "incomplete", sha: HEAD, coverage }],
+  });
+}
+
+test("files Vortex cannot read get the dismiss comment as the repair, not a re-review that changes nothing", () => {
+  const result = stackBlockers(stack([incompleteAt({
+    reviewed: 34, total: 37, unreadable: 3,
+    unread: ["scripts/outreach.py", "scripts/outreach_rules.py", "tests/test_outreach_visit.py"],
+  })]));
+  assert.equal(result.attention?.blocker, "Vortex reviewed only part of this PR");
+  assert.equal(result.repair?.kind, "vortex_skipped");
+  const steps = result.repair?.steps ?? "";
+  assert.match(steps, /Vortex cannot read 3 file\(s\) in #42/);
+  assert.match(steps, /`scripts\/outreach\.py`, `scripts\/outreach_rules\.py`, `tests\/test_outreach_visit\.py`\./);
+  assert.match(steps, /starting another review reads the same files and changes nothing/);
+  assert.match(steps, /first line is mergestorm-loop: dismiss, followed by one line per unread file/);
+  assert.doesNotMatch(steps, /@mergestorm-vortex review/);
+});
+
+test("more unreadable files than the status lists says the refusal names the rest", () => {
+  const result = stackBlockers(stack([incompleteAt({ reviewed: 1, total: 30, unreadable: 25, unread: ["a.py", "b.py"] })]));
+  assert.match(result.repair?.steps ?? "", /`a\.py`, `b\.py`\./);
+  assert.match(result.repair?.steps ?? "", /This status names 2 of them; post the comment for the files you know and Vortex's refusal reply names the rest\./);
+});
+
+test("an incomplete review with no unreadable file gives the start command that continues it", () => {
+  const result = stackBlockers(stack([incompleteAt({ reviewed: 21, total: 32 })]));
+  assert.match(result.repair?.steps ?? "", /left the rest unreviewed/);
+  assert.match(result.repair?.steps ?? "", /start a review with mergestorm pr owner\/repo#42 --start --head [0-9a-f]+ or the MCP tool review_start_pr/);
 });

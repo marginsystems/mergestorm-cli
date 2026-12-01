@@ -66,7 +66,7 @@ async function main(): Promise<void> {
     await runCommand(cmd, args, account);
   } catch (err) {
     if (err instanceof CommandError) {
-      console.error(err.message);
+      if (!err.alreadyPrinted) console.error(err.message);
       process.exitCode = err.exitCode;
       return;
     }

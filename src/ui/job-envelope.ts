@@ -13,6 +13,8 @@ export type ReviewJobRow = {
   router_mode?: string | null;
   specialists_requested?: string[] | null;
   specialists_run?: string[] | null;
+  swarm_mode?: string | null;
+  swarm_models?: string[] | null;
   verdict?: string | null;
   summary?: string | null;
   findings?: ReviewFindings | null;
@@ -35,6 +37,8 @@ export type ReviewJobEnvelope = {
   router_mode: string | null;
   specialists_requested: string[];
   specialists_run: string[];
+  swarm_mode: string | null;
+  swarm_models: string[];
   verdict: string | null;
   summary: string | null;
   findings: ReviewFindings | null;
@@ -53,8 +57,7 @@ export type ReviewEnvelopeFallbacks = {
   threadSlug?: string | null;
   baseLabel?: string | null;
   headLabel?: string | null;
-  routerMode?: string | null;
-  specialistsRequested?: string[];
+  swarmMode?: string | null;
   error?: string | null;
   retryAfterSeconds?: number | null;
 };
@@ -80,11 +83,12 @@ export function toReviewJobEnvelope(
       : null,
     base_label: row?.base_label ?? fallback.baseLabel ?? null,
     head_label: row?.head_label ?? fallback.headLabel ?? null,
-    router_mode: row?.router_mode ?? fallback.routerMode ?? null,
-    specialists_requested:
-      row?.specialists_requested ?? fallback.specialistsRequested ?? [],
+    router_mode: row?.router_mode ?? null,
+    specialists_requested: row?.specialists_requested ?? [],
     specialists_run:
       row?.specialists_run ?? findings?.specialists_run ?? [],
+    swarm_mode: row?.swarm_mode ?? fallback.swarmMode ?? null,
+    swarm_models: row?.swarm_models ?? [],
     verdict: row?.verdict ?? null,
     summary: row?.summary ?? null,
     findings,
@@ -98,4 +102,12 @@ export function toReviewJobEnvelope(
       ? { retry_after_seconds: retryAfter }
       : {}),
   };
+}
+
+export function swarmLabel(
+  envelope: Pick<ReviewJobEnvelope, "swarm_mode" | "swarm_models">,
+): string | null {
+  const models = envelope.swarm_models.join(", ");
+  if (envelope.swarm_mode && models) return `${envelope.swarm_mode} (${models})`;
+  return envelope.swarm_mode || models || null;
 }

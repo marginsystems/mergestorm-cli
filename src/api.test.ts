@@ -8,6 +8,7 @@ import {
   dismissThreadsLine,
   cancelMergeQueueEntry,
   enqueueStack,
+  ensureLandPr,
   ensureUpperPark,
   findStackPull,
   openStackPull,
@@ -19,7 +20,9 @@ import {
   listStacks,
   parseRetryAfterSeconds,
   patchSettings,
+  resumeSeam,
   setStackPolicy,
+  syncStack,
   getIssueReview,
   getIssueReviewMode,
   parseIssueReviewStatus,
@@ -317,6 +320,7 @@ const SETTINGS_BODY = {
   cyclone_skip_ci_enabled: true,
   cyclone_patch_unverified_languages: false,
   vortex_seam_specialist_enabled: true,
+  vortex_governance_specialist_enabled: false,
   auto_land_default: false,
 };
 
@@ -1199,4 +1203,52 @@ test("issueNotApprovedRefusal marks a refusal with no linked issue so no reply i
   assert.equal(unlinked?.reason, NO_LINKED_ISSUE);
   const named = issueNotApprovedRefusal(409, { error: "issue_not_approved", message: "#12 is pending", issues: [{ number: 12, state: "pending" }] }, "acme", "widgets");
   assert.equal(named?.reason, undefined);
+});
+
+test("resumeSeam, ensureLandPr, and syncStack post to stack control routes and preserve structured errors", async () => {
+  const seen: Array<{ url: string; method: string }> = [];
+  originalFetch ??= globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), method: init?.method ?? "GET" });
+    if (String(url).endsWith("/resume-seam")) {
+      return new Response(JSON.stringify({ seamPrNumber: 15, headSha: "a".repeat(40), duplicate: true }), { status: 200 });
+    }
+    if (String(url).endsWith("/ensure-land-pr")) {
+      return new Response(JSON.stringify({ landPrNumber: 16, created: false, unitId: "u-1", uNumber: 4 }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ stack: null, chain: [], deleted: true }), { status: 200 });
+  };
+  const resume = await resumeSeam("stack-1", cfg);
+  assert.deepEqual(resume, { seamPrNumber: 15, headSha: "a".repeat(40), duplicate: true });
+  const ensured = await ensureLandPr("stack-1", cfg);
+  assert.deepEqual(ensured, { landPrNumber: 16, created: false, unitId: "u-1", uNumber: 4 });
+  const synced = await syncStack("stack-1", cfg);
+  assert.equal(synced.deleted, true);
+  assert.deepEqual(seen, [
+    { url: "https://api.example.test/api/v1/stacks/stack-1/resume-seam", method: "POST" },
+    { url: "https://api.example.test/api/v1/stacks/stack-1/ensure-land-pr", method: "POST" },
+    { url: "https://api.example.test/api/v1/stacks/stack-1/sync", method: "POST" },
+  ]);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "unit_not_found", message: "no review unit" }), { status: 404 });
+  await assert.rejects(() => ensureLandPr("stack-1", cfg), (err: unknown) => {
+    assert.ok(err instanceof CommandError);
+    assert.equal(err.code, "unit_not_found");
+    return true;
+  });
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "forbidden", message: "not stack owner" }), { status: 403 });
+  await assert.rejects(() => resumeSeam("stack-1", cfg), (err: unknown) => {
+    assert.ok(err instanceof CommandError);
+    assert.equal(err.code, "forbidden");
+    return true;
+  });
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "already_finished", entry: { id: "q-1", state: "landed" } }), { status: 409 });
+  await assert.rejects(() => cancelMergeQueueEntry("q-1", cfg), (err: unknown) => {
+    assert.ok(err instanceof CommandError);
+    assert.equal(err.code, "already_finished");
+    assert.equal(err.reason, "landed");
+    return true;
+  });
 });

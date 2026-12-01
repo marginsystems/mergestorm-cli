@@ -1,6 +1,6 @@
-import { getPrVortexReview, type PrVortexReview } from "../api.js";
+import { getPrVortexReview, startPrVortexReview, type PrReviewStartResult, type PrVortexReview } from "../api.js";
 import { loadConfig } from "../config.js";
-import { CommandError, REVIEW_EXIT } from "../errors.js";
+import { CommandError, REVIEW_EXIT, rateLimitedMessage } from "../errors.js";
 import { ansi } from "../ui/ansi.js";
 import { renderFindings, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
@@ -13,7 +13,8 @@ import {
 import { parseAdoptTarget } from "./stack.js";
 
 const PR_USAGE =
-  "usage: mergestorm pr <owner/repo>#<n> [--json] [--wait] [--after-sha <sha>] [--pass <n>] [--after-pass <n>] [--timeout <s>]";
+  "usage: mergestorm pr <owner/repo>#<n> [--json] [--wait] [--after-sha <sha>] [--pass <n>] [--after-pass <n>] [--timeout <s>]\n" +
+  "       mergestorm pr <owner/repo>#<n> --start [--head <sha>] [--json]";
 
 export type ParsedPrArgs = {
   owner: string;
@@ -21,6 +22,8 @@ export type ParsedPrArgs = {
   prNumber: number;
   format: "json" | "pretty";
   wait: boolean;
+  start: boolean;
+  head?: string;
   afterSha?: string;
   /** Exact pass on the head (#2027). */
   pass?: number;
@@ -28,6 +31,14 @@ export type ParsedPrArgs = {
   afterPass?: number;
   timeoutMs: number;
 };
+
+function parseShaFlag(flag: "--after-sha" | "--head", value: string | undefined): string {
+  const sha = value?.trim() ?? "";
+  if (!sha) throw usageError(`${flag} requires a non-empty SHA`);
+  if (sha.length < 7) throw usageError(`${flag} must be at least 7 characters`);
+  if (!/^[0-9a-f]+$/i.test(sha)) throw usageError(`${flag} must contain only hexadecimal characters`);
+  return sha;
+}
 
 function parsePassFlag(flag: "--pass" | "--after-pass", value: string | undefined): number {
   const parsed = Number(value);
@@ -57,6 +68,8 @@ export function parsePrArgs(
   const target: string[] = [];
   let format = defaults.format;
   let wait = false;
+  let start = false;
+  let head: string | undefined;
   let afterSha: string | undefined;
   let pass: number | undefined;
   let afterPass: number | undefined;
@@ -76,17 +89,16 @@ export function parsePrArgs(
       wait = true;
       continue;
     }
+    if (arg === "--start") {
+      start = true;
+      continue;
+    }
+    if (arg === "--head" || arg.startsWith("--head=")) {
+      head = parseShaFlag("--head", arg === "--head" ? args[++i] : arg.slice("--head=".length)).toLowerCase();
+      continue;
+    }
     if (arg === "--after-sha" || arg.startsWith("--after-sha=")) {
-      const value =
-        arg === "--after-sha" ? args[++i] : arg.slice("--after-sha=".length);
-      if (!value?.trim()) throw usageError("--after-sha requires a non-empty SHA");
-      afterSha = value.trim();
-      if (afterSha.length < 7) {
-        throw usageError("--after-sha must be at least 7 characters");
-      }
-      if (!/^[0-9a-f]+$/i.test(afterSha)) {
-        throw usageError("--after-sha must contain only hexadecimal characters");
-      }
+      afterSha = parseShaFlag("--after-sha", arg === "--after-sha" ? args[++i] : arg.slice("--after-sha=".length));
       continue;
     }
     if (arg === "--pass" || arg.startsWith("--pass=")) {
@@ -114,6 +126,10 @@ export function parsePrArgs(
     target.push(arg);
   }
 
+  if (start && (wait || afterSha || pass !== undefined || afterPass !== undefined)) {
+    throw usageError("--start starts a review and reads nothing: drop --wait, --after-sha, --pass, --after-pass and --timeout");
+  }
+  if (head && !start) throw usageError("--head requires --start");
   if (afterSha && !wait) throw usageError("--after-sha requires --wait");
   if (pass !== undefined && afterPass !== undefined) {
     throw usageError("--pass and --after-pass are exclusive");
@@ -128,7 +144,7 @@ export function parsePrArgs(
   } catch {
     throw usageError();
   }
-  return { ...parsed, format, wait, afterSha, pass, afterPass, timeoutMs };
+  return { ...parsed, format, wait, start, ...(head ? { head } : {}), afterSha, pass, afterPass, timeoutMs };
 }
 
 function printPretty(envelope: PrVortexReview): void {
@@ -144,10 +160,47 @@ function printPretty(envelope: PrVortexReview): void {
   });
 }
 
+export function reviewStartOutcome(result: PrReviewStartResult): { message: string; error: CommandError | null } {
+  const { status, body } = result;
+  const message = typeof body.message === "string" && body.message.trim()
+    ? body.message.trim()
+    : status === 404 && body.error === undefined
+      ? "This Mergestorm server cannot start a PR review yet."
+      : `Mergestorm answered ${status} and did not say whether a review started.`;
+  if (status === 429) {
+    return {
+      message,
+      error: new CommandError(rateLimitedMessage(result.retryAfterSeconds), REVIEW_EXIT.rate_limited, "rate_limited", {
+        retryAfterSeconds: result.retryAfterSeconds,
+      }),
+    };
+  }
+  if (status === 402) return { message, error: new CommandError(message, REVIEW_EXIT.quota, "review_quota") };
+  if (status >= 400 || (body.started !== true && body.already_running !== true)) {
+    return { message, error: new CommandError(message, REVIEW_EXIT.failed, "review_failed") };
+  }
+  return { message, error: null };
+}
+
+async function cmdPrStart(parsed: ParsedPrArgs, opts: PrOptions): Promise<void> {
+  const result = await startPrVortexReview(parsed.owner, parsed.repo, parsed.prNumber, await loadConfig(), {
+    headSha: parsed.head,
+    signal: opts.signal,
+  });
+  const outcome = reviewStartOutcome(result);
+  if (parsed.format === "json") {
+    console.log(JSON.stringify({ status: result.status, ...result.body }, null, opts.mode === "shell" ? 2 : undefined));
+  } else if (!outcome.error) {
+    console.log(outcome.message);
+  }
+  if (outcome.error) throw outcome.error;
+}
+
 export async function cmdPr(args: string[], opts: PrOptions = {}): Promise<void> {
   const parsed = parsePrArgs(args, {
     format: opts.defaultFormat ?? "json",
   });
+  if (parsed.start) return cmdPrStart(parsed, opts);
   const cfg = await loadConfig();
   let envelope: PrVortexReview;
   if (parsed.wait) {

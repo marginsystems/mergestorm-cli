@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { buildStatusTabLines, openTabsBrowser } from "./browse.js";
+import { buildStatusTabLines, formatJobDetailLines, openTabsBrowser } from "./browse.js";
 
 const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
 const stripAnsi = (s: string): string => s.replace(STRIP_ANSI, "");
@@ -87,4 +87,16 @@ test("openTabsBrowser surfaces a revoked key instead of claiming the API is unre
   const text = stripAnsi(out.join("\n"));
   assert.match(text, /invalid or revoked/);
   assert.doesNotMatch(text, /API unreachable/);
+});
+
+test("formatJobDetailLines shows the swarm and skips it when the job had none", () => {
+  const swarm = formatJobDetailLines({
+    job_id: "job_swarm",
+    status: "completed",
+    swarm_mode: "normal",
+    swarm_models: ["claude-haiku-5-5", "gpt-6-luna"],
+  }).map(stripAnsi);
+  assert.ok(swarm.includes("  Swarm    normal (claude-haiku-5-5, gpt-6-luna)"));
+  const plain = formatJobDetailLines({ job_id: "job_plain", status: "completed", router_mode: null }).map(stripAnsi);
+  assert.equal(plain.some((line) => /Swarm|Router|Asked/.test(line)), false);
 });

@@ -13,6 +13,7 @@ import { formatFindingsLines, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
 import { present } from "../ui/present.js";
 import {
+  swarmLabel,
   toReviewJobEnvelope,
   type ReviewEnvelopeFallbacks,
   type ReviewJobRow,
@@ -39,45 +40,15 @@ export {
   isTransientReviewPollStatus,
 };
 
-/** Same public specialist allowlist as the API contract and migration 117. */
-export const VORTEX_ROUTER_MODES = ["off", "standard", "max", "manual"] as const;
-/** Standard/Max fleet caps; Manual is capped at Max. */
-export const VORTEX_ROUTER_CAPS = { standard: 3, max: 5 } as const;
-/**
- * Pinnable L0 lanes only. Keep this list byte-identical to
- * `pinnableVortexSpecialistIds(VORTEX_SPECIALIST_IDS)` in review-findings
- * (`index.test.ts`). Do not add `governance` (round-gated) or `seam`
- * (phase-gated). Those L1 lanes are not local pins.
- */
-export const VORTEX_SPECIALIST_IDS = [
-  "security",
-  "performance",
-  "architecture",
-  "tests",
-  "data",
-  "api",
-  "frontend",
-] as const;
-type VortexRouterMode = (typeof VORTEX_ROUTER_MODES)[number];
-type VortexSpecialistId = (typeof VORTEX_SPECIALIST_IDS)[number];
+export const VORTEX_SWARM_MODES = ["off", "normal", "max"] as const;
+type VortexSwarmMode = (typeof VORTEX_SWARM_MODES)[number];
 
-function isVortexRouterMode(value: unknown): value is VortexRouterMode {
-  return typeof value === "string" && (VORTEX_ROUTER_MODES as readonly string[]).includes(value);
+function isVortexSwarmMode(value: unknown): value is VortexSwarmMode {
+  return typeof value === "string" && (VORTEX_SWARM_MODES as readonly string[]).includes(value);
 }
 
-function isVortexSpecialistId(value: unknown): value is VortexSpecialistId {
-  return typeof value === "string" && (VORTEX_SPECIALIST_IDS as readonly string[]).includes(value);
-}
-
-function normalizeVortexSpecialistIds(value: unknown): VortexSpecialistId[] {
-  if (!Array.isArray(value)) return [];
-  const selected = new Set(
-    value.filter((id): id is VortexSpecialistId =>
-      typeof id === "string" && (VORTEX_SPECIALIST_IDS as readonly string[]).includes(id),
-    ),
-  );
-  return VORTEX_SPECIALIST_IDS.filter((id) => selected.has(id));
-}
+export const RETIRED_FLEET_FLAGS_NOTICE =
+  "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm off|normal|max).";
 
 /**
  * Diff base when the user omits args[0]. Prefers origin/HEAD / main / master
@@ -86,8 +57,8 @@ function normalizeVortexSpecialistIds(value: unknown): VortexSpecialistId[] {
 export type ParsedReviewArgs = {
   base?: string;
   head?: string;
-  router?: VortexRouterMode;
-  specialists: VortexSpecialistId[];
+  swarm?: VortexSwarmMode;
+  retiredFleetFlags: boolean;
   format: "pretty" | "json";
   wait: boolean;
   timeoutMs: number;
@@ -99,7 +70,7 @@ export type ParsedReviewArgs = {
 };
 
 const REVIEW_USAGE =
-  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--router off|standard|max|manual] [--specialists id,id] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
+  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--swarm off|normal|max] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
   "Uploads over 1 MB / 1_000_000 are rejected with HTTP 413 and do not create a job.";
 
 function usageError(message = REVIEW_USAGE): CommandError {
@@ -123,8 +94,8 @@ function takeFlagValue(
 /** Parse the human and machine-safe `review` flags. */
 export function parseReviewArgs(args: string[]): ParsedReviewArgs {
   const positional: string[] = [];
-  let router: VortexRouterMode | undefined;
-  let specialists: VortexSpecialistId[] = [];
+  let swarm: VortexSwarmMode | undefined;
+  let retiredFleetFlags = false;
   let format: "pretty" | "json" = "pretty";
   let wait = true;
   let waitFlag: "--wait" | "--no-wait" | null = null;
@@ -155,26 +126,23 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
       timeoutMs = Math.round(seconds * 1_000);
       continue;
     }
-    if (a === "--router" || a.startsWith("--router=")) {
-      const value = a === "--router" ? args[++i] : a.slice("--router=".length);
-      if (!isVortexRouterMode(value)) {
-        throw usageError();
+    if (a === "--swarm" || a.startsWith("--swarm=")) {
+      const taken = takeFlagValue(args, i, "swarm");
+      i = taken.i;
+      if (!isVortexSwarmMode(taken.value)) {
+        throw usageError("--swarm must be off, normal or max");
       }
-      router = value;
+      swarm = taken.value;
       continue;
     }
-    if (a === "--specialists" || a.startsWith("--specialists=")) {
-      const value = a === "--specialists" ? args[++i] : a.slice("--specialists=".length);
-      if (!value?.trim()) {
-        throw usageError();
-      }
-      const raw = value.split(",").map((s) => s.trim()).filter(Boolean);
-      if (raw.length === 0) throw usageError();
-      const unknown = raw.filter((id) => !isVortexSpecialistId(id));
-      if (unknown.length > 0) {
-        throw usageError(`Unknown specialist: ${[...new Set(unknown)].join(", ")}`);
-      }
-      specialists = normalizeVortexSpecialistIds(raw);
+    if (a === "--router" || a === "--specialists") {
+      retiredFleetFlags = true;
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("-")) i += 1;
+      continue;
+    }
+    if (a.startsWith("--router=") || a.startsWith("--specialists=")) {
+      retiredFleetFlags = true;
       continue;
     }
     if (a === "--context-file" || a.startsWith("--context-file=")) {
@@ -235,25 +203,11 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
     positional.push(a);
   }
   if (positional.length > 2) throw usageError();
-  if (specialists.length > 0 && router == null) router = "manual";
-  if (router === "manual" && specialists.length === 0) {
-    throw usageError(
-      "usage: mergestorm review [base] [head] --router manual --specialists id,id",
-    );
-  }
-  if (router === "manual" && specialists.length > VORTEX_ROUTER_CAPS.max) {
-    throw usageError(
-      "usage: mergestorm review [base] [head] --router manual --specialists id,id (manual runs at most 5 specialists)",
-    );
-  }
-  if (router === "off" && specialists.length > 0) {
-    throw usageError("--router off cannot be combined with --specialists");
-  }
   return {
     base: positional[0],
     head: positional[1],
-    router,
-    specialists,
+    swarm,
+    retiredFleetFlags,
     format,
     wait,
     timeoutMs,
@@ -319,6 +273,7 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     return;
   }
   const parsed = parseReviewArgs(args);
+  if (parsed.retiredFleetFlags) console.error(RETIRED_FLEET_FLAGS_NOTICE);
   const base = resolveReviewBase(parsed.base);
   const head = parsed.head || "HEAD";
   const json = parsed.format === "json";
@@ -326,8 +281,7 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
   const fallback: ReviewEnvelopeFallbacks = {
     baseLabel: base,
     headLabel: head,
-    routerMode: parsed.router ?? null,
-    specialistsRequested: parsed.specialists,
+    swarmMode: parsed.swarm ?? null,
   };
   let jsonPrinted = false;
   let webhookSecret: string | null = null;
@@ -363,17 +317,12 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     progress(
       `Submitting review (${Buffer.byteLength(input.diff, "utf8")} byte diff, ${input.files.length} file(s))…`,
     );
-    if (parsed.router) {
-      progress(
-        `Fleet router=${parsed.router}${parsed.specialists.length ? ` specialists=${parsed.specialists.join(",")}` : ""}`,
-      );
-    }
+    if (parsed.swarm) progress(`Swarm: ${parsed.swarm}`);
 
     let submitted: { status: number; row: ReviewJobRow; retryAfterSeconds?: number };
     try {
       submitted = await submitReview(cfg, input, {
-        routerMode: parsed.router,
-        specialists: parsed.specialists,
+        swarm: parsed.swarm,
         context: extras.context,
         contextFiles: extras.contextFiles,
         idempotencyKey: parsed.idempotencyKey,
@@ -501,6 +450,8 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     const result: string[] = [
       `Verdict: ${ansi.bold(row.verdict ?? "comment")}`,
     ];
+    const swarm = swarmLabel(toReviewJobEnvelope(row, fallback));
+    if (swarm) result.push(ansi.dim(`Swarm: ${swarm}`));
     if (ran.length > 0) result.push(ansi.dim(`Specialists: ${ran.join(", ")}`));
     const summary = row.summary ? humanSummary(row.summary) : null;
     if (summary) result.push(summary);

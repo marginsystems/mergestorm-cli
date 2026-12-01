@@ -8,6 +8,7 @@ import {
 } from "../stack-watch-obligation.js";
 import {
   adoptStack,
+  ensureLandPr,
   ensureUpperPark,
   findStackPull,
   getEnrichedStack,
@@ -26,7 +27,9 @@ import {
   openStackPull,
   claimStackPulls,
   restackStack,
+  resumeSeam,
   setStackPolicy,
+  syncStack,
   type IssueReviewStatus,
   type MergeQueueEntryDto,
   type StackDto,
@@ -85,7 +88,7 @@ import {
   StackWatchTimeoutError,
   type StackWatchEnvelope,
 } from "../stack-watch.js";
-import { runStackWatch, STACK_WATCH_EXIT, stackWatchFailedLine, type StackWatchLoopResult, type StackWatchUntil } from "../stack-watch-loop.js";
+import { runStackWatch, stackWatchClosingSentence, stackWatchFailedLine, type StackWatchLoopResult, type StackWatchUntil } from "../stack-watch-loop.js";
 import { isMgParkBranch, planSubmitLayerBases } from "../submit-pr-base.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
@@ -146,6 +149,9 @@ const STACK_USAGE = `usage:
   mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review on|off|default] [--auto-patch on|off|default] [--auto-resolve-conflicts on|off|default] [--auto-fix-ci on|off|default] [--json]
   mergestorm stack adopt <owner/repo>#<pr> [--auto-land on|off] [--auto-review on|off] [--auto-patch on|off] [--auto-resolve-conflicts on|off] [--auto-fix-ci on|off] [--json]
   mergestorm stack restack <stack-id> [--json]
+  mergestorm stack resume-seam <stack-id> [--json]
+  mergestorm stack ensure-land-pr <stack-id> [--json]
+  mergestorm stack sync <stack-id> [--json]
   mergestorm stack land <stack-id> [--json]
 
   --auto-review / --auto-patch / --auto-resolve-conflicts / --auto-fix-ci pin
@@ -156,8 +162,9 @@ const STACK_USAGE = `usage:
   Layers 1–2 use the git parent as GitHub base. Layer 3+ opens onto the
   review-unit park freeze (mg-park-*) so adopt does not retarget after open.
   After adopt, the bottom of a 2+ PR stack is based on the owned trunk
-  mg-stack-<n>; leave it (do not retarget it to trunk). A 1-PR stack stays on
-  trunk.
+  mg-stack-<n>; leave it (do not retarget it to trunk). mg-stack-<n> is cut
+  from the bottom PR's own base, and the stack lands into that base. A 1-PR
+  stack stays on its base and lands into it.
   stack submit talks to GitHub GraphQL and falls back to the REST API when
   GraphQL is blocked; --rest (or MERGESTORM_GITHUB_API=rest) forces REST.
   stack submit --server-side and stack publish need no GitHub credentials: mg
@@ -1793,6 +1800,7 @@ export async function cmdStackWatch(
     runStackWatch?: typeof runStackWatch;
     signal?: AbortSignal;
     writeMarker?: (line: string) => void;
+    writeNote?: (line: string) => void;
   } = {},
 ): Promise<void> {
   let started: { stackId: string; result: StackWatchLoopResult };
@@ -1807,22 +1815,29 @@ export async function cmdStackWatch(
     }
     const marker = deps.writeMarker ?? (json ? console.error : console.log);
     const stackId = args.find((arg, i) => UUID_RE.test(arg.trim()) && !valueFlags.has(args[i - 1]))?.trim() ?? "none";
-    marker(stackWatchFailedLine(stackId, err instanceof Error ? err.message : String(err)));
-    if (json) console.log(JSON.stringify({ stackId, outcome: "failed" }));
-    throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    if (!json) (deps.writeNote ?? console.error)(message);
+    marker(stackWatchFailedLine(stackId, message));
+    if (json) {
+      console.log(JSON.stringify({ stackId, outcome: "failed" }));
+      throw err;
+    }
+    throw err instanceof CommandError
+      ? new CommandError(err.message, err.exitCode, err.code, {
+        retryAfterSeconds: err.retryAfterSeconds,
+        reason: err.reason,
+        alreadyPrinted: true,
+      })
+      : new CommandError(message, 1, undefined, { alreadyPrinted: true });
   }
   const { stackId, result } = started;
-  if (result.exitCode === STACK_WATCH_EXIT.landed) return;
-  const reason = result.outcome === "timeout"
-    ? `Stopped watching stack ${stackId} after --max; it is not landed.`
-    : result.outcome === "aborted"
-      ? `Stopped watching stack ${stackId}; it is not landed.`
-      : result.envelope?.watch.reason === "not_found"
-        ? `Stack ${stackId} was not found; landing is unconfirmed. Verify each PR before reporting it landed.`
-        : result.envelope?.watch.reason === "landing_unconfirmed"
-          ? `Stack ${stackId} is gone, but landing is unconfirmed. Verify each PR before reporting it landed.`
-          : `Stack ${stackId} needs attention; it is not landed.`;
-  throw new CommandError(reason, result.exitCode, result.outcome === "timeout" ? "review_timeout" : "stack_attention");
+  if (result.outcome === "landed") return;
+  throw new CommandError(
+    stackWatchClosingSentence(stackId, result.outcome, result.envelope),
+    result.exitCode,
+    result.outcome === "timeout" ? "review_timeout" : "stack_attention",
+    result.closingPrinted ? { alreadyPrinted: true } : undefined,
+  );
 }
 
 export async function cmdStackStatus(
@@ -2020,6 +2035,83 @@ async function cmdStackRestack(args: string[]): Promise<void> {
   ]);
 }
 
+async function cmdStackResumeSeam(args: string[]): Promise<void> {
+  const asJson = args.includes("--json");
+  const id = requireStackId(
+    args.find((a) => a !== "--json"),
+    "usage: mergestorm stack resume-seam <stack-id>",
+  );
+  const cfg = await loadConfig();
+  const body = await resumeSeam(id, cfg);
+  const watch = openStackWatch(id, { unread: true });
+  if (asJson) {
+    console.log(JSON.stringify(withWatch(body, watch), null, 2));
+    return;
+  }
+  const pr = typeof body.seamPrNumber === "number" ? ` #${body.seamPrNumber}` : "";
+  const head = typeof body.headSha === "string" && body.headSha ? ` at ${body.headSha.slice(0, 7)}` : "";
+  const verb = body.duplicate ? "Seam review already queued" : "Seam review re-queued";
+  await present("Stack", [
+    ansi.brightGreen(`  ${verb}${pr}${head} (${id})`),
+    ...stackWatchTextLines(watch).map((line) => `  ${line}`),
+  ]);
+}
+
+async function cmdStackEnsureLandPr(args: string[]): Promise<void> {
+  const asJson = args.includes("--json");
+  const id = requireStackId(
+    args.find((a) => a !== "--json"),
+    "usage: mergestorm stack ensure-land-pr <stack-id>",
+  );
+  const cfg = await loadConfig();
+  const body = await ensureLandPr(id, cfg);
+  const watch = openStackWatch(id, { unread: true });
+  if (asJson) {
+    console.log(JSON.stringify(withWatch(body, watch), null, 2));
+    return;
+  }
+  const pr = typeof body.landPrNumber === "number"
+    ? body.landPrNumber
+    : typeof body.prNumber === "number"
+      ? body.prNumber
+      : null;
+  const verb = body.created === false ? "Land PR already open" : "Land PR ensured";
+  await present("Stack", [
+    ansi.brightGreen(`  ${verb}${pr != null ? ` #${pr}` : ""} (${id})`),
+    ...stackWatchTextLines(watch).map((line) => `  ${line}`),
+  ]);
+}
+
+async function cmdStackSync(args: string[]): Promise<void> {
+  const asJson = args.includes("--json");
+  const id = requireStackId(
+    args.find((a) => a !== "--json"),
+    "usage: mergestorm stack sync <stack-id>",
+  );
+  const cfg = await loadConfig();
+  const body = await syncStack(id, cfg);
+  const deleted = body.deleted === true;
+  const watch = deleted
+    ? stackWatchObligation({ stackId: id, terminal: "not_found" })
+    : openStackWatch(id, { unread: true });
+  if (asJson) {
+    console.log(JSON.stringify(withWatch(body, watch), null, 2));
+    return;
+  }
+  if (deleted) {
+    await present("Stack", [
+      ansi.yellow(`  Stack ${id} has no open layers and was removed from Mergestorm (closed or merged — landing is unconfirmed; check GitHub).`),
+      ...stackWatchTextLines(watch).map((line) => `  ${line}`),
+    ]);
+    return;
+  }
+  const layerCount = Array.isArray(body.chain) ? body.chain.length : body.stack?.layers?.length;
+  await present("Stack", [
+    ansi.brightGreen(`  Synced stack ${id}${typeof layerCount === "number" ? ` (${layerCount} layer(s))` : ""}`),
+    ...stackWatchTextLines(watch).map((line) => `  ${line}`),
+  ]);
+}
+
 async function cmdStackLand(args: string[]): Promise<void> {
   const asJson = args.includes("--json");
   const id = requireStackId(
@@ -2085,6 +2177,9 @@ export async function cmdStack(args: string[], options: { signal?: AbortSignal }
   if (sub === "set") return cmdStackSet(rest);
   if (sub === "adopt") return cmdStackAdopt(rest);
   if (sub === "restack") return cmdStackRestack(rest);
+  if (sub === "resume-seam") return cmdStackResumeSeam(rest);
+  if (sub === "ensure-land-pr") return cmdStackEnsureLandPr(rest);
+  if (sub === "sync") return cmdStackSync(rest);
   if (sub === "land") return cmdStackLand(rest);
   throw new CommandError(`${STACK_USAGE}\nunknown stack subcommand: ${sub}`);
 }

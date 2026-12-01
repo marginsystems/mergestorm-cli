@@ -2,118 +2,35 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { humanSummary } from "./human-summary.js";
 
-test("strips a fenced JSON tool payload", () => {
-  assert.equal(
-    humanSummary('Useful prose.\n```json\n{"name":"review","arguments":{"base":"main"}}\n```'),
-    "Useful prose.",
-  );
+test("humanSummary strips tool payloads and stray JSON and returns null when nothing readable remains", () => {
+  const rows: Array<[string, string, string | null]> = [
+    ["a fenced JSON tool payload", 'Useful prose.\n```json\n{"name":"review","arguments":{"base":"main"}}\n```', "Useful prose."],
+    ["a bare tool object", '{"tool_calls":[{"function":{"name":"review","arguments":"{}"}}]}', null],
+    ["a standalone JSON array line", "Readable summary.\n[1,2,3]\nStill readable.", "Readable summary.\nStill readable."],
+    ["prose followed by a JSON payload", 'Review completed successfully.\n{"verdict":"approve","comments":[]}', "Review completed successfully."],
+    ["a multi-line tool payload between prose", 'Review finished.\n{\n  "tool": "browser",\n  "arguments": "goto"\n}\nThanks!', "Review finished.\nThanks!"],
+    ["a multi-line Anthropic tool-use payload between prose",
+      'Reviewing now.\n{\n  "type": "tool_use",\n  "name": "view_file",\n  "input": {"path": "package.json"}\n}\nDone.', "Reviewing now.\nDone."],
+    ["leftover fence ticks and orphan braces", "Readable summary.\n```\n}\n{", "Readable summary."],
+    ["nothing readable", '```json\n{"name":"review","arguments":{}}\n```\n```', null],
+  ];
+  for (const [name, input, expected] of rows) assert.equal(humanSummary(input), expected, name);
 });
 
-test("strips a bare tool object", () => {
-  assert.equal(
-    humanSummary('{"tool_calls":[{"function":{"name":"review","arguments":"{}"}}]}'),
-    null,
-  );
-});
-
-test("strips a standalone JSON array line", () => {
-  assert.equal(humanSummary("Readable summary.\n[1,2,3]\nStill readable."), "Readable summary.\nStill readable.");
-});
-
-test("strips prose followed by a JSON payload", () => {
-  assert.equal(
-    humanSummary('Review completed successfully.\n{"verdict":"approve","comments":[]}'),
-    "Review completed successfully.",
-  );
-});
-
-test("strips a multi-line tool payload between prose", () => {
-  assert.equal(
-    humanSummary(
-      'Review finished.\n{\n  "tool": "browser",\n  "arguments": "goto"\n}\nThanks!',
-    ),
-    "Review finished.\nThanks!",
-  );
-});
-
-test("strips a multi-line Anthropic tool-use payload between prose", () => {
-  assert.equal(
-    humanSummary(
-      'Reviewing now.\n{\n  "type": "tool_use",\n  "name": "view_file",\n  "input": {"path": "package.json"}\n}\nDone.',
-    ),
-    "Reviewing now.\nDone.",
-  );
-});
-
-test("keeps a multi-line JSON example intact", () => {
-  const summary = "Suggested:\n{\n  \"retries\": 3\n}\nOK?";
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps a multi-line JSON example opened mid-line intact", () => {
-  const summary = 'Suggested config: {\n  "retries": 3\n}\nOK?';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps an inline JSON example with a name intact", () => {
-  const summary = 'The new config block {"name": "api", "version": 2} is fine.\nMore text.';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps a multi-line schema JSON example intact", () => {
-  const summary = 'Suggested:\n{\n  "name": "user",\n  "arguments": "email"\n}\nOK?';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps nested JSON example elements intact", () => {
-  const summary = 'Suggested:\n{\n  "x": [\n    {"a": 1}\n  ]\n}\nOK?';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("strips leftover fence ticks and orphan braces", () => {
-  assert.equal(humanSummary("Readable summary.\n```\n}\n{"), "Readable summary.");
-});
-
-test("keeps clean prose unchanged", () => {
-  assert.equal(
-    humanSummary("The implementation is clear.\nNo changes requested."),
-    "The implementation is clear.\nNo changes requested.",
-  );
-});
-
-test("keeps a TypeScript code example unchanged", () => {
-  const summary = "Example:\n```ts\nconst result = { ok: true };\n```";
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps brace-only lines inside fenced code unchanged", () => {
-  const summary = "Example:\n```ts\nif (x) {\n  run();\n}\n```";
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps brace-only lines inside an unlabeled fence unchanged", () => {
-  const summary = "Example:\n```\n{\n}\n```";
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps JSON values inside a code fence unchanged", () => {
-  const summary = "Example:\n```\n{\"a\": 1}\n```";
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps tool-shaped JSON inside a labeled code fence unchanged", () => {
-  const summary = 'Example:\n```ts\nconst call = {"tool": "browser", "arguments": "goto"};\n```\nDone.';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("keeps tool-shaped JSON inside an unlabeled code fence unchanged", () => {
-  const summary = 'Example:\n```\n{"tool": "browser"}\n```';
-  assert.equal(humanSummary(summary), summary);
-});
-
-test("returns null when nothing readable remains", () => {
-  assert.equal(
-    humanSummary('```json\n{"name":"review","arguments":{}}\n```\n```'),
-    null,
-  );
+test("humanSummary keeps prose, JSON examples and fenced code unchanged", () => {
+  const rows: Array<[string, string]> = [
+    ["a multi-line JSON example", "Suggested:\n{\n  \"retries\": 3\n}\nOK?"],
+    ["a multi-line JSON example opened mid-line", 'Suggested config: {\n  "retries": 3\n}\nOK?'],
+    ["an inline JSON example with a name", 'The new config block {"name": "api", "version": 2} is fine.\nMore text.'],
+    ["a multi-line schema JSON example", 'Suggested:\n{\n  "name": "user",\n  "arguments": "email"\n}\nOK?'],
+    ["nested JSON example elements", 'Suggested:\n{\n  "x": [\n    {"a": 1}\n  ]\n}\nOK?'],
+    ["clean prose", "The implementation is clear.\nNo changes requested."],
+    ["a TypeScript code example", "Example:\n```ts\nconst result = { ok: true };\n```"],
+    ["brace-only lines inside fenced code", "Example:\n```ts\nif (x) {\n  run();\n}\n```"],
+    ["brace-only lines inside an unlabeled fence", "Example:\n```\n{\n}\n```"],
+    ["JSON values inside a code fence", "Example:\n```\n{\"a\": 1}\n```"],
+    ["tool-shaped JSON inside a labeled code fence", 'Example:\n```ts\nconst call = {"tool": "browser", "arguments": "goto"};\n```\nDone.'],
+    ["tool-shaped JSON inside an unlabeled code fence", 'Example:\n```\n{"tool": "browser"}\n```'],
+  ];
+  for (const [name, summary] of rows) assert.equal(humanSummary(summary), summary, name);
 });

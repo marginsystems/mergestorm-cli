@@ -2419,6 +2419,36 @@ describe("stack-watch", { concurrency: false }, () => {
     }
   });
 
+  test("stack watch leaves a closing sentence the watcher already wrote unprinted, and prints one it did not", async () => {
+    for (const closingPrinted of [true, undefined]) {
+      await assert.rejects(() => cmdStackWatch([stackId], {
+        loadConfig: async () => ({}), runStackWatch: fakeRun({ outcome: "attention", exitCode: 3, closingPrinted }),
+      }), (err: unknown) => err instanceof CommandError && err.alreadyPrinted === closingPrinted &&
+        /needs attention; it is not landed/.test(err.message));
+    }
+    await assert.rejects(() => cmdStackWatch([stackId], {
+      loadConfig: async () => ({}), runStackWatch: fakeRun({ outcome: "aborted", exitCode: 130 }),
+    }), (err: unknown) => err instanceof CommandError && err.alreadyPrinted === undefined && /Stopped watching stack/.test(err.message));
+  });
+
+  test("stack watch that cannot start writes its error before the MS-WATCH line", async () => {
+    const output: string[] = [];
+    await assert.rejects(() => cmdStackWatch([stackId], {
+      loadConfig: async () => { throw new Error("config unreadable"); },
+      writeMarker: (line) => output.push(line),
+      writeNote: (line) => output.push(line),
+    }), (err: unknown) => err instanceof CommandError && err.alreadyPrinted === true && err.exitCode === 1);
+    assert.deepEqual(output, ["config unreadable", `MS-WATCH ATTENTION failed stack=${stackId} error="config unreadable"`]);
+    const usage: string[] = [];
+    await assert.rejects(() => cmdStackWatch([stackId, "--until", "sometime"], {
+      loadConfig: async () => ({}),
+      writeMarker: (line) => usage.push(line),
+      writeNote: (line) => usage.push(line),
+    }), (err: unknown) => err instanceof CommandError && err.alreadyPrinted === true && err.exitCode === REVIEW_EXIT.usage && err.code === "usage");
+    assert.match(usage.at(-1)!, /^MS-WATCH ATTENTION failed /);
+    assert.equal(usage.length, 2);
+  });
+
   test("stack watch maps --max expiry to exit 5", async () => {
     await assert.rejects(() => cmdStackWatch([stackId, "--max", "1"], {
       loadConfig: async () => ({}), runStackWatch: fakeRun({ outcome: "timeout", exitCode: 5 }),
@@ -2482,6 +2512,18 @@ describe("stack-watch", { concurrency: false }, () => {
     assert.equal(status, 3, stderr);
     assert.equal(stdout, `MS-WATCH ATTENTION pr=7 head=${head} blocker="Conflict" repair=restack_conflict\n`);
     assert.match(stderr, /needs attention; it is not landed/);
+    const merged = spawn("sh", ["-c", 'exec "$0" "$@" 2>&1', process.execPath, "--import", "tsx/esm",
+      new URL("../cli.ts", import.meta.url).pathname, "stack", "watch", stackId], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, MERGESTORM_API_KEY: "test", MERGESTORM_API_URL: `http://127.0.0.1:${address.port}` },
+    });
+    let both = "";
+    merged.stdout.on("data", (chunk) => { both += chunk; });
+    const mergedStatus = await new Promise<number | null>((resolve, reject) => { merged.on("close", resolve); merged.on("error", reject); });
+    assert.equal(mergedStatus, 3, both);
+    assert.deepEqual(both.trimEnd().split("\n"), [
+      `Stack ${stackId} needs attention; it is not landed.`,
+      `MS-WATCH ATTENTION pr=7 head=${head} blocker="Conflict" repair=restack_conflict`,
+    ]);
   });
 
   test("CLI stack watch --json writes exactly one JSON document to stdout and the marker to stderr", async (t) => {
@@ -2510,5 +2552,67 @@ describe("stack-watch", { concurrency: false }, () => {
     assert.doesNotMatch(stderr, /MS-WATCH LANDED/);
     assert.match(stderr, /landing is unconfirmed/);
     assert.match(stderr, new RegExp(`^MS-WATCH ATTENTION stack=${stackId} reason=not_found$`, "m"));
+  });
+
+  test("CLI stack resume-seam, ensure-land-pr, and sync call control endpoints and distinguish deleted stacks from landing", async (t) => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.setHeader("Content-Type", "application/json");
+      if (request.url?.endsWith("/resume-seam")) {
+        response.end(JSON.stringify({ seamPrNumber: 15, headSha: "a".repeat(40), duplicate: false }));
+        return;
+      }
+      if (request.url?.endsWith("/ensure-land-pr")) {
+        response.end(JSON.stringify({ landPrNumber: 16, created: true, unitId: "u-1", uNumber: 4 }));
+        return;
+      }
+      if (request.url?.endsWith("/sync")) {
+        response.end(JSON.stringify({ stack: null, chain: [], deleted: true }));
+        return;
+      }
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: "not_found" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const runCli = (args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "tsx/esm", new URL("../cli.ts", import.meta.url).pathname, ...args], {
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, MERGESTORM_API_KEY: "test", MERGESTORM_API_URL: `http://127.0.0.1:${address.port}` },
+      });
+      let stdout = "", stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+      child.on("error", reject);
+    });
+
+    const resumed = await runCli(["stack", "resume-seam", stackId, "--json"]);
+    assert.equal(resumed.status, 0, resumed.stderr);
+    const resumeDoc = JSON.parse(resumed.stdout);
+    assert.equal(resumeDoc.seamPrNumber, 15);
+    assert.equal(resumeDoc.watch.done, false);
+
+    const ensured = await runCli(["stack", "ensure-land-pr", stackId, "--json"]);
+    assert.equal(ensured.status, 0, ensured.stderr);
+    const ensureDoc = JSON.parse(ensured.stdout);
+    assert.equal(ensureDoc.landPrNumber, 16);
+    assert.equal(ensureDoc.watch.done, false);
+
+    const synced = await runCli(["stack", "sync", stackId, "--json"]);
+    assert.equal(synced.status, 0, synced.stderr);
+    const syncDoc = JSON.parse(synced.stdout);
+    assert.equal(syncDoc.deleted, true);
+    assert.equal(syncDoc.watch.done, true);
+    assert.equal(syncDoc.watch.reason, "not_found");
+    assert.match(syncDoc.watch.message, /landing is unconfirmed/i);
+
+    assert.deepEqual(requests, [
+      `POST /api/v1/stacks/${stackId}/resume-seam`,
+      `POST /api/v1/stacks/${stackId}/ensure-land-pr`,
+      `POST /api/v1/stacks/${stackId}/sync`,
+    ]);
   });
 });

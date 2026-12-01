@@ -59,12 +59,12 @@ test("parseDismissArgs reads the PR, exact identity, findings and reason", () =>
   });
 });
 
-test("parseDismissArgs requires the full head, a review, a scope and a reason", () => {
+test("parseDismissArgs requires the full head, a scope and a reason", () => {
   const base = ["o/r#1", "--head", HEAD, "--review", "5"];
   const rejects = (args: string[], pattern: RegExp) =>
     assert.throws(() => parseDismissArgs(args), (err: unknown) => err instanceof CommandError && err.code === "usage" && pattern.test(err.message));
   rejects(["o/r#1", "--head", "55ec048", "--review", "5", "--all", "--reason", "x"], /40-character/);
-  rejects(["o/r#1", "--head", HEAD, "--all", "--reason", "x"], /--review is required/);
+  rejects(["o/r#1", "--head", HEAD, "--review", "abc", "--all", "--reason", "x"], /numeric GitHub review id/);
   rejects([...base, "--reason", "x"], /--finding <id>/);
   rejects([...base, "--all", "--finding", "1", "--reason", "x"], /not both/);
   rejects([...base, "--all"], /--reason is required/);
@@ -95,6 +95,28 @@ test("dismissPrFindings posts the exact identity to the stacks API", async () =>
   );
   assert.ok(outcome.ok);
   assert.equal(outcome.result.gate.seam?.cleared, true);
+});
+
+test("parseDismissArgs leaves the review out when --review is not given", () => {
+  const parsed = parseDismissArgs(["o/r#1", "--head", HEAD, "--finding", "offdiff-1", "--reason", "a long enough reason"]);
+  assert.equal("reviewId" in parsed, false);
+  assert.deepEqual(parsed.findingIds, ["offdiff-1"]);
+});
+
+test("dismissPrFindings sends no review_id when the review is left out", async () => {
+  originalFetch = globalThis.fetch;
+  let sent: Record<string, unknown> = {};
+  globalThis.fetch = async (_input, init) => {
+    sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return Response.json(result);
+  };
+  const outcome = await dismissPrFindings(
+    { owner: "marginsystems", repo: "mergestorm", prNumber: 2930, headSha: HEAD, findingIds: ["4118393726"], reason: "driverEnv already supplies TMPDIR" },
+    cfg,
+  );
+  assert.ok(outcome.ok);
+  assert.equal("review_id" in sent, false);
+  assert.deepEqual(sent.finding_ids, ["4118393726"]);
 });
 
 test("dismissPrFindings returns a server refusal with its code", async () => {

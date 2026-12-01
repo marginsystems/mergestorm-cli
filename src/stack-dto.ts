@@ -163,7 +163,7 @@ export type StackAgentRun = {
    * (#1947): files reviewed at this head over all changed files. Only on
    * resting Vortex `incomplete` runs, so the chip tooltip can say 21/32.
    */
-  coverage?: { reviewed: number; total: number } | null;
+  coverage?: { reviewed: number; total: number; unreadable?: number; unread?: string[] } | null;
   detail?: string | null;
 };
 
@@ -251,6 +251,7 @@ export type StackLayerChecks = {
   namedRunsSeeded?: boolean;
   cancelledOnly?: boolean;
   namedRunsCompleteHeadSha?: string;
+  requiredChecks?: string[];
   /**
    * True when the persisted `namedRuns` carries the reserved synthetic
    * "commit status" run at a pending/failure verdict. Webhook deliveries

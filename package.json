@@ -1,7 +1,7 @@
 {
   "name": "mergestorm",
-  "version": "0.3.71",
-  "description": "Mergestorm CLI (mg) — local reviews & stacked PRs. MIT; build from source: https://github.com/marginsystems/mergestorm-cli",
+  "version": "0.3.73",
+  "description": "Mergestorm CLI (mg) — the software factory for your AI agents, from the terminal: local reviews, stacked PRs, Auto land and the merge queue. MIT; build from source: https://github.com/marginsystems/mergestorm-cli",
   "license": "MIT",
   "type": "module",
   "author": "Margin Systems <hello@mergestorm.ai>",
@@ -12,7 +12,9 @@
     "git",
     "pull-request",
     "stacked-prs",
-    "review"
+    "review",
+    "software-factory",
+    "ai-agents"
   ],
   "bin": {
     "mergestorm": "./dist/cli.js",

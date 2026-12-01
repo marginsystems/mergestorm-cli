@@ -87,7 +87,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     usage: [
       "mergestorm review [base] [head] Review git diff base...head",
       "  [--json] [--wait|--no-wait] [--timeout seconds]",
-      "  [--router off|standard|max|manual] [--specialists id,id]",
+      "  [--swarm off|normal|max]",
       "  [--context text] [--context-file path] [--thread slug]",
       "  [--idempotency-key k] [--webhook-url https://…]",
       "  HTTP 429 exits 7 (rate_limited) with retry_after_seconds",
@@ -103,12 +103,14 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "pr",
-    summary: "Latest Vortex review for a GitHub PR",
+    summary: "Latest Vortex review for a GitHub PR, or start one",
     usage: [
       "mergestorm pr <owner/repo>#<n>  Fetch the latest Vortex PR review",
       "  [--json] [--wait] [--after-sha <sha>] [--pass <n>] [--after-pass <n>] [--timeout <s>]",
       "  --pass reads one attempt on the head; --after-pass waits for a later one (#2027)",
       "  Also accepts: mergestorm pr <owner/repo> <n>",
+      "mergestorm pr <owner/repo>#<n> --start [--head <sha>]  Start a Vortex review of the PR now",
+      "  Same start as the MCP tool review_start_pr; prints started, already running or why not",
     ],
     async run(args, ctx) {
       await cmdPr(args, {
@@ -122,11 +124,13 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     name: "dismiss",
     summary: "Dismiss Vortex findings you verified are wrong (audited)",
     usage: [
-      "mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --preview",
+      "mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview",
       "  Lists the review's findings (ids) and the seam gate; writes nothing",
-      "mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --finding <id> --reason <text>",
+      "mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>",
       "  [--finding <id>]… | --all (every finding of that review)  [--evidence <url>] [--json]",
-      "  Needs write access on GitHub; refuses a moved head, another review or an unknown id",
+      "  Without --review, the Vortex review at --head that holds the findings is used",
+      "  A finding id is its review comment id, offdiff-<n> or its D-<12 hex> dismissal key",
+      "  Needs write access on GitHub; refuses a moved head, another review, an ambiguous or unknown id",
       "  Clears the seam gate only when every finding of that seam review is dismissed",
       "  Clears the Vortex gate at the head once every Vortex Blocker (error finding) at that head is dismissed",
     ],
@@ -332,6 +336,9 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review on|off|default] [--auto-patch on|off|default] [--auto-resolve-conflicts on|off|default] [--auto-fix-ci on|off|default] [--json]  Per-stack policy",
       "mergestorm stack adopt <owner/repo>#<pr> [--auto-land on|off] [--auto-review on|off] [--auto-patch on|off] [--auto-resolve-conflicts on|off] [--auto-fix-ci on|off]  Import an open PR chain",
       "mergestorm stack restack <stack-id>   Restack stack descendants",
+      "mergestorm stack resume-seam <stack-id> [--json]  Re-queue a stuck seam review at the live head",
+      "mergestorm stack ensure-land-pr <stack-id> [--json]  Open or find the land PR for a fully promoted unit",
+      "mergestorm stack sync <stack-id> [--json]  Re-sync stack topology, CI, and display state from GitHub",
       "mergestorm stack land <stack-id>      Land bottom PR (or promote into unit)",
     ],
     async run(args, ctx) {

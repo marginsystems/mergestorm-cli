@@ -42,10 +42,13 @@ type Step = StackWatchEnvelope | Error;
 function harness(steps: Step[], opts: Partial<RunStackWatchOptions> = {}) {
   let clock = 0;
   const lines: string[] = [];
+  const notes: string[] = [];
+  const output: string[] = [];
   const calls: PollStackWatchOptions[] = [];
   const sleeps: number[] = [];
   const run = runStackWatch({}, stackId, {
-    write: (line) => lines.push(line),
+    write: (line) => { lines.push(line); output.push(line); },
+    writeNote: (line) => { notes.push(line); output.push(line); },
     now: () => clock,
     sleep: async (ms) => { sleeps.push(ms); clock += ms; },
     poll: async (_cfg, id, pollOpts = {}) => {
@@ -59,7 +62,7 @@ function harness(steps: Step[], opts: Partial<RunStackWatchOptions> = {}) {
     },
     ...opts,
   });
-  return { run, lines, calls, sleeps };
+  return { run, lines, notes, output, calls, sleeps };
 }
 
 test("stack watch stays silent across timeouts and exits 3 with one line on attention", async () => {
@@ -104,8 +107,8 @@ test("stack watch prints MS-WATCH LANDED and exits 0 when the watch is done", as
   const result = await run;
   assert.equal(result.outcome, "landed");
   assert.equal(result.exitCode, 0);
-  assert.equal(lines[0], `MS-WATCH LANDED stack=${stackId} reason=landed`);
-  assert.match(lines[1]!, /This stack is landed/);
+  assert.match(lines[0]!, /This stack is landed/);
+  assert.equal(lines[1], `MS-WATCH LANDED stack=${stackId} reason=landed`);
   assert.equal(lines.length, 2);
 });
 
@@ -123,7 +126,7 @@ for (const terminal of ["not_found", "closed", "archived"] as const) {
       assert.equal(result.outcome, "attention");
       assert.equal(result.exitCode, STACK_WATCH_EXIT.attention);
       assert.equal(result.envelope, done);
-      assert.deepEqual(lines, [`MS-WATCH ATTENTION stack=${stackId} reason=${terminal}`, done.watch.message]);
+      assert.deepEqual(lines, [done.watch.message, `MS-WATCH ATTENTION stack=${stackId} reason=${terminal}`]);
       assert.equal(calls.length, 1);
       assert.deepEqual(sleeps, []);
     });
@@ -244,8 +247,8 @@ test("stack watch confirms a landing when the stack is gone but its merge queue 
   const result = await run;
   assert.equal(result.outcome, "landed");
   assert.equal(result.exitCode, STACK_WATCH_EXIT.landed);
-  assert.equal(lines[0], `MS-WATCH LANDED stack=${stackId} reason=landed`);
-  assert.match(lines[1]!, /merge queue landed #4119/);
+  assert.match(lines[0]!, /merge queue landed #4119/);
+  assert.equal(lines[1], `MS-WATCH LANDED stack=${stackId} reason=landed`);
 });
 
 test("stack watch confirms only a landed entry for a PR it saw, and names a failed confirmation", async () => {
@@ -259,7 +262,7 @@ test("stack watch confirms only a landed entry for a PR it saw, and names a fail
     const result = await run;
     assert.equal(result.outcome, expectedOutcome);
     assert.equal(
-      lines[0],
+      lines.at(-1),
       `MS-WATCH ${expectedOutcome === "landed" ? "LANDED" : "ATTENTION"} stack=${stackId} reason=${expectedReason}`,
     );
   }
@@ -284,7 +287,7 @@ test("stack watch remembers a PR from an earlier slice when the stack is later g
   });
   const result = await run;
   assert.equal(result.outcome, "landed");
-  assert.equal(lines[0], `MS-WATCH LANDED stack=${stackId} reason=landed`);
+  assert.equal(lines.at(-1), `MS-WATCH LANDED stack=${stackId} reason=landed`);
 });
 
 test("stack watch --json writes one fallback outcome document after two failed reads", async () => {
@@ -323,7 +326,7 @@ test("stack watch waits out a rate limit without counting it as a failure", asyn
   const result = await run;
   assert.equal(result.outcome, "landed");
   assert.ok(sleeps.includes(12_000));
-  assert.equal(lines[0], `MS-WATCH LANDED stack=${stackId} reason=landed`);
+  assert.equal(lines.at(-1), `MS-WATCH LANDED stack=${stackId} reason=landed`);
 });
 
 test("stack watch --ignore stays silent on the handed-off blocker until it changes", async () => {
@@ -346,7 +349,7 @@ test("stack watch --ignore keeps a timed blocker silent as its elapsed minutes g
   const { run, lines } = harness([pending(46), pending(48), pending(51), envelope({}, "landed")], { ignore: ["CI pending for"] });
   const result = await run;
   assert.equal(result.outcome, "landed");
-  assert.deepEqual(lines, [`MS-WATCH LANDED stack=${stackId} reason=landed`, "This stack is landed. The watch is done; stop calling stack_wait for it."]);
+  assert.deepEqual(lines, ["This stack is landed. The watch is done; stop calling stack_wait for it.", `MS-WATCH LANDED stack=${stackId} reason=landed`]);
 });
 
 test("stack watch --until landed reports a timed blocker once while its elapsed minutes grow", async () => {
@@ -364,7 +367,7 @@ test("stack watch --ignore silences a distinct blocker for each repeated flag", 
   ], { ignore: ["Seam", "Draft"] });
   const result = await run;
   assert.equal(result.outcome, "landed");
-  assert.deepEqual(lines, [`MS-WATCH LANDED stack=${stackId} reason=landed`, "This stack is landed. The watch is done; stop calling stack_wait for it."]);
+  assert.deepEqual(lines, ["This stack is landed. The watch is done; stop calling stack_wait for it.", `MS-WATCH LANDED stack=${stackId} reason=landed`]);
 });
 
 test("stack watch --ignore stops ignoring once the same blocker moves to a new head", async () => {
@@ -443,6 +446,50 @@ test("stack watch --max stops with MS-WATCH TIMEOUT and exit 5", async () => {
   assert.equal(result.exitCode, 5);
   assert.equal(calls[0]!.timeoutMs, 1_500);
   assert.deepEqual(lines, [`MS-WATCH TIMEOUT stack=${stackId} after=0m`]);
+});
+
+test("stack watch writes its closing sentence before the MS-WATCH line, so the marker is the last line of every exit", async () => {
+  const failed = envelope({ status: "failed", assessment: "unavailable" });
+  const cases: Array<{ steps: Step[]; opts?: Partial<RunStackWatchOptions>; sentence: RegExp | null; marker: RegExp }> = [
+    { steps: [attention("Conflict")], sentence: /needs attention; it is not landed\.$/, marker: /^MS-WATCH ATTENTION pr=12 / },
+    {
+      steps: [new StackWatchError("Stack poll failed (HTTP 403)", failed), new StackWatchError("Stack poll failed (HTTP 403)", failed)],
+      sentence: /^Stopped watching stack \S+: reads kept failing; it is not landed\.$/, marker: /^MS-WATCH ATTENTION failed /,
+    },
+    { steps: [envelope({}, "closed")], sentence: /needs attention; it is not landed\.$/, marker: /^MS-WATCH ATTENTION stack=\S+ reason=closed$/ },
+    {
+      steps: [envelope({}, "not_found")], opts: { readLanded: async () => null },
+      sentence: /was not found; landing is unconfirmed/, marker: /^MS-WATCH ATTENTION stack=\S+ reason=not_found$/,
+    },
+    {
+      steps: [envelope({}, "not_found")], opts: { readLanded: async () => { throw new Error("queue read failed"); } },
+      sentence: /is gone, but landing is unconfirmed/, marker: /^MS-WATCH ATTENTION stack=\S+ reason=landing_unconfirmed$/,
+    },
+    { steps: [new StackWatchTimeoutError(envelope())], opts: { maxMs: 500 }, sentence: /after --max; it is not landed\.$/, marker: /^MS-WATCH TIMEOUT / },
+    { steps: [envelope({}, "landed")], sentence: null, marker: /^MS-WATCH LANDED / },
+  ];
+  for (const { steps, opts, sentence, marker } of cases) {
+    const { run, notes, output } = harness(steps, opts);
+    const result = await run;
+    assert.equal(result.closingPrinted, true, String(marker));
+    assert.match(output.at(-1)!, marker);
+    assert.equal(output.filter((line) => line.startsWith("MS-WATCH")).length, 1, String(marker));
+    if (sentence) assert.match(notes.join("\n"), sentence);
+    else assert.deepEqual(notes, []);
+  }
+});
+
+test("stack watch --json and --until landed leave the closing sentence to the command", async () => {
+  const markers: string[] = [];
+  const json = harness([attention("Conflict")], { json: true, writeMarker: (line) => markers.push(line) });
+  const result = await json.run;
+  assert.equal(result.closingPrinted, false);
+  assert.deepEqual(json.notes, []);
+  const streaming = harness([attention("Conflict"), envelope({}, "landed")], { until: "landed" });
+  await streaming.run;
+  assert.deepEqual(streaming.notes, []);
+  assert.match(streaming.output[0]!, /^MS-WATCH ATTENTION pr=12 /);
+  assert.match(streaming.output.at(-1)!, /^MS-WATCH LANDED /);
 });
 
 test("stack watch --max clamps a failed-read retry to the remaining time", async () => {

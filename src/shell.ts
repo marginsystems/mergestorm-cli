@@ -131,7 +131,7 @@ export async function runShell(): Promise<void> {
         if (err instanceof DetachedError) {
           await showShellNotice("Detached", err.message);
         } else if (err instanceof CommandError) {
-          await showShellNotice("Error", err.message);
+          if (!err.alreadyPrinted) await showShellNotice("Error", err.message);
         } else if (err instanceof Error && err.name === "AbortError") {
           await showShellNotice("Aborted", "aborted");
         } else {

@@ -33,7 +33,7 @@ function isTransientWatchFailure(err: unknown): boolean {
 
 export type StackWatchUntil = "attention" | "landed";
 
-type StackWatchOutcome = "attention" | "landed" | "failed" | "timeout" | "aborted";
+export type StackWatchOutcome = "attention" | "landed" | "failed" | "timeout" | "aborted";
 
 export type RunStackWatchOptions = {
   until?: StackWatchUntil;
@@ -44,6 +44,7 @@ export type RunStackWatchOptions = {
   signal?: AbortSignal;
   write?: (line: string) => void;
   writeMarker?: (line: string) => void;
+  writeNote?: (line: string) => void;
   poll?: typeof pollStackWatch;
   readLanded?: typeof readLandedQueueEntry;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -54,7 +55,25 @@ export type StackWatchLoopResult = {
   outcome: StackWatchOutcome;
   exitCode: number;
   envelope: StackWatchEnvelope | null;
+  closingPrinted?: boolean;
 };
+
+export function stackWatchClosingSentence(
+  stackId: string,
+  outcome: Exclude<StackWatchOutcome, "landed">,
+  envelope: StackWatchEnvelope | null,
+): string {
+  if (outcome === "timeout") return `Stopped watching stack ${stackId} after --max; it is not landed.`;
+  if (outcome === "aborted") return `Stopped watching stack ${stackId}; it is not landed.`;
+  if (outcome === "failed") return `Stopped watching stack ${stackId}: reads kept failing; it is not landed.`;
+  if (envelope?.watch.reason === "not_found") {
+    return `Stack ${stackId} was not found; landing is unconfirmed. Verify each PR before reporting it landed.`;
+  }
+  if (envelope?.watch.reason === "landing_unconfirmed") {
+    return `Stack ${stackId} is gone, but landing is unconfirmed. Verify each PR before reporting it landed.`;
+  }
+  return `Stack ${stackId} needs attention; it is not landed.`;
+}
 
 const ELAPSED_MINUTES = /\b\d+m\b/g;
 
@@ -103,7 +122,10 @@ export async function runStackWatch(
   const now = opts.now ?? Date.now;
   const wait = opts.sleep ?? ((ms, signal) => sleep(ms, undefined, { signal }));
   const deadline = opts.maxMs !== undefined ? now() + opts.maxMs : Number.POSITIVE_INFINITY;
+  const writeNote = opts.writeNote ?? ((line: string) => console.error(line));
+  const closingPrinted = !opts.json;
   const emit = (line: string, envelope: StackWatchEnvelope | null, outcome: StackWatchOutcome | null) => {
+    if (closingPrinted && outcome && outcome !== "landed") writeNote(stackWatchClosingSentence(id, outcome, envelope));
     writeMarker(line);
     if (opts.json && outcome) write(JSON.stringify(envelope ?? { stackId: id, outcome }));
   };
@@ -182,10 +204,10 @@ export async function runStackWatch(
     const envelope = await confirmedLanding(seen);
     const landed = envelope.watch.reason === "landed";
     const outcome = landed ? "landed" : "attention";
+    if (!opts.json) write(envelope.watch.message);
     emit(landed ? stackWatchLandedLine(envelope)
       : `${STACK_WATCH_MARKER} ATTENTION stack=${envelope.stackId} reason=${envelope.watch.reason}`, envelope, outcome);
-    if (!opts.json) write(envelope.watch.message);
-    return { outcome, exitCode: landed ? STACK_WATCH_EXIT.landed : STACK_WATCH_EXIT.attention, envelope };
+    return { outcome, exitCode: landed ? STACK_WATCH_EXIT.landed : STACK_WATCH_EXIT.attention, envelope, closingPrinted };
   };
   const failed = async (
     message: string,
@@ -205,7 +227,7 @@ export async function runStackWatch(
     }
     if (permanentFailures >= 2 || transient) {
       emit(stackWatchFailedLine(id, message), envelope, "failed");
-      return { outcome: "failed", exitCode: STACK_WATCH_EXIT.attention, envelope };
+      return { outcome: "failed", exitCode: STACK_WATCH_EXIT.attention, envelope, closingPrinted };
     }
     await pause(STACK_WATCH_FAILED_RETRY_MS);
     return null;
@@ -215,7 +237,7 @@ export async function runStackWatch(
     transientSince ??= since;
     if (now() - transientSince < STACK_WATCH_TRANSIENT_WINDOW_MS) return null;
     emit(stackWatchFailedLine(id, `No stack read for 15 minutes: ${message}`), envelope, "failed");
-    return { outcome: "failed", exitCode: STACK_WATCH_EXIT.attention, envelope };
+    return { outcome: "failed", exitCode: STACK_WATCH_EXIT.attention, envelope, closingPrinted };
   };
 
   try {
@@ -281,7 +303,7 @@ export async function runStackWatch(
         const silent = [...ignoredKeys.values()].includes(key) || key === reportedKey;
         if (!silent) {
           emit(stackWatchAttentionLine(envelope), envelope, until === "attention" ? "attention" : null);
-          if (until === "attention") return { outcome: "attention", exitCode: STACK_WATCH_EXIT.attention, envelope };
+          if (until === "attention") return { outcome: "attention", exitCode: STACK_WATCH_EXIT.attention, envelope, closingPrinted };
           reportedKey = key;
         }
       }
@@ -295,5 +317,5 @@ export async function runStackWatch(
     throw err;
   }
   emit(stackWatchTimeoutLine(id, opts.maxMs ?? 0), null, "timeout");
-  return { outcome: "timeout", exitCode: STACK_WATCH_EXIT.timeout, envelope: null };
+  return { outcome: "timeout", exitCode: STACK_WATCH_EXIT.timeout, envelope: null, closingPrinted };
 }

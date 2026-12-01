@@ -91,8 +91,7 @@ export async function collectReviewInput(
 }
 
 export type SubmitReviewOptions = {
-  routerMode?: string;
-  specialists?: string[];
+  swarm?: string;
   context?: string;
   contextFiles?: { path: string; content: string }[];
   idempotencyKey?: string;
@@ -214,7 +213,7 @@ function reviewIdempotencyKey(
 ): string {
   const request = [
     input.thread, input.branch, input.repo ?? null, input.baseLabel, input.headLabel, input.diff, input.files,
-    opts.routerMode ?? null, [...new Set(opts.specialists ?? [])].sort(), opts.context ?? null, opts.contextFiles ?? [], opts.webhookUrl ?? null,
+    opts.swarm ?? null, opts.context ?? null, opts.contextFiles ?? [], opts.webhookUrl ?? null,
     afterJobId,
   ];
   return `mg-auto-${createHash("sha256").update(JSON.stringify(request)).digest("hex")}`;
@@ -252,8 +251,7 @@ async function postReview(
       head_label: input.headLabel,
       diff: input.diff,
       files: input.files,
-      ...(opts.routerMode ? { router_mode: opts.routerMode } : {}),
-      ...(opts.specialists?.length ? { specialists: opts.specialists } : {}),
+      ...(opts.swarm ? { swarm: opts.swarm } : {}),
       ...(opts.context ? { context: opts.context } : {}),
       ...(opts.contextFiles?.length ? { context_files: opts.contextFiles } : {}),
       idempotency_key: idempotencyKey,
@@ -388,7 +386,7 @@ export function noPrReviewYetMessage(
   return `No ${pass} exists for ${owner}/${repo}#${prNumber}${sha ? ` at ${sha.slice(0, 12)}` : ""} yet. ` +
     "If the push was in the last few minutes, wait once more. If it is still missing after that, Vortex is not reviewing this head " +
     "(auto-review may be off for the repo or the stack, or the push did not reach Mergestorm): " +
-    `comment "@mergestorm-vortex review" on the PR to run it, or review the branch locally with mg review; a new push also queues a review.`;
+    `start it with mergestorm pr ${owner}/${repo}#${prNumber} --start${sha ? ` --head ${sha}` : ""} (the MCP tool review_start_pr is the same start), or review the branch locally with mg review; a new push also queues a review.`;
 }
 
 export class PrReviewPollTimeoutError extends Error {
@@ -437,6 +435,7 @@ export type PollReviewOptions = {
 export type PollPrVortexReviewOptions = PollReviewOptions &
   PrReviewPassSelector & {
     afterSha?: string;
+    chatId?: string;
   };
 
 function shaMatches(actual: string | null | undefined, expected: string): boolean {
@@ -492,6 +491,7 @@ export async function pollPrVortexReview(
       poll = await apiFetch(cfg, `/api/v1/stacks/pr-review?${query.toString()}`, {
         signal: opts.signal,
         timeoutMs: Number(query.get("wait")) * 1000 + 5_000,
+        ...(opts.chatId ? { headers: { "x-mergestorm-chat-id": opts.chatId } } : {}),
       });
     } catch (err) {
       if (

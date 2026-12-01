@@ -33,11 +33,11 @@ function mockPosts(responses: { status: number; body: unknown }[]): Record<strin
 
 test("submitReview sends the same derived idempotency key when a timed out submit is rerun", async () => {
   const posts = mockPosts([{ status: 202, body: { job_id: "job-1", status: "queued" } }]);
-  await submitReview(cfg, input, { routerMode: "standard", context: "why" });
-  await submitReview(cfg, input, { routerMode: "standard", context: "why" });
-  await submitReview(cfg, { ...input, diff: `${input.diff}+three\n` }, { routerMode: "standard", context: "why" });
-  await submitReview(cfg, input, { routerMode: "max", context: "why" });
-  await submitReview(cfg, input, { routerMode: "standard", context: "why", idempotencyKey: "caller-key" });
+  await submitReview(cfg, input, { swarm: "normal", context: "why" });
+  await submitReview(cfg, input, { swarm: "normal", context: "why" });
+  await submitReview(cfg, { ...input, diff: `${input.diff}+three\n` }, { swarm: "normal", context: "why" });
+  await submitReview(cfg, input, { swarm: "max", context: "why" });
+  await submitReview(cfg, input, { swarm: "normal", context: "why", idempotencyKey: "caller-key" });
   const keys = posts.map((post) => post.idempotency_key);
   assert.match(String(keys[0]), /^mg-auto-[0-9a-f]{64}$/);
   assert.ok(String(keys[0]).length <= 128);
@@ -45,6 +45,10 @@ test("submitReview sends the same derived idempotency key when a timed out submi
   assert.notEqual(keys[2], keys[0]);
   assert.notEqual(keys[3], keys[0]);
   assert.equal(keys[4], "caller-key");
+  assert.equal(posts[0]!.swarm, "normal");
+  assert.equal(posts[3]!.swarm, "max");
+  assert.equal("router_mode" in posts[0]!, false);
+  assert.equal("specialists" in posts[0]!, false);
 });
 
 test("submitReview resubmits past a replayed failed job and returns a replayed live job", async () => {

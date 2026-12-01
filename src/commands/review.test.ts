@@ -75,65 +75,43 @@ test("parseReviewArgs --help is usage, not unknown flag, and names the 1 MB cap"
   assert.throws(() => parseReviewArgs(["-h"]), /1 MB \/ 1_000_000/);
 });
 
-test("parseReviewArgs reads router and specialists (#1078)", () => {
-  assert.deepEqual(parseReviewArgs(["main", "--router", "max"]), {
+test("parseReviewArgs reads --swarm and rejects unknown modes", () => {
+  assert.deepEqual(parseReviewArgs(["main", "--swarm", "normal"]), {
     base: "main",
     head: undefined,
-    router: "max",
-    specialists: [],
+    swarm: "normal",
+    retiredFleetFlags: false,
     format: "pretty",
     wait: true,
     timeoutMs: 480_000,
     ...CONTEXT_DEFAULTS,
   });
-  assert.deepEqual(parseReviewArgs(["--specialists", "security,frontend"]), {
-    base: undefined,
-    head: undefined,
-    router: "manual",
-    specialists: ["security", "frontend"],
-    format: "pretty",
-    wait: true,
-    timeoutMs: 480_000,
-    ...CONTEXT_DEFAULTS,
-  });
-  assert.deepEqual(parseReviewArgs(["--specialists", "security,security,frontend"]), {
-    base: undefined,
-    head: undefined,
-    router: "manual",
-    specialists: ["security", "frontend"],
-    format: "pretty",
-    wait: true,
-    timeoutMs: 480_000,
-    ...CONTEXT_DEFAULTS,
-  });
-  assert.throws(() => parseReviewArgs(["--router", "turbo"]), /--router/);
-  assert.throws(() => parseReviewArgs(["--specialists", "nope"]), /Unknown specialist/);
-  assert.throws(() => parseReviewArgs(["--specialists", "governance"]), /Unknown specialist/);
-  assert.throws(() => parseReviewArgs(["--specialists", "seam"]), /Unknown specialist/);
-  assert.throws(() => parseReviewArgs(["--specialists", ","]), /--specialists/);
-  assert.throws(() => parseReviewArgs(["--router", "manual"]), /--router manual/);
-  assert.throws(() => parseReviewArgs(["--router", "off", "--specialists", "security"]), /--router off/);
+  assert.equal(parseReviewArgs(["--swarm=max"]).swarm, "max");
+  assert.equal(parseReviewArgs(["--swarm", "off"]).swarm, "off");
+  assert.equal(parseReviewArgs([]).swarm, undefined);
   assert.throws(
-    () => parseReviewArgs(["--router", "manual", "--specialists", "security,performance,architecture,tests,data,api"]),
-    /--router manual/,
+    () => parseReviewArgs(["--swarm", "turbo"]),
+    (err: unknown) =>
+      err instanceof CommandError && err.exitCode === REVIEW_EXIT.usage && /--swarm must be off, normal or max/.test(err.message),
   );
-  assert.throws(
-    () => parseReviewArgs(["--router", "manual", "--specialists", "security,performance,architecture,tests,data,api,frontend"]),
-    /--router manual/,
-  );
-  assert.deepEqual(
-    parseReviewArgs(["--router", "manual", "--specialists", "security,performance,architecture,tests,data"]),
-    {
-      base: undefined,
-      head: undefined,
-      router: "manual",
-      specialists: ["security", "performance", "architecture", "tests", "data"],
-      format: "pretty",
-      wait: true,
-      timeoutMs: 480_000,
-      ...CONTEXT_DEFAULTS,
-    },
-  );
+  assert.throws(() => parseReviewArgs(["--swarm"]), /--swarm requires a value/);
+  assert.throws(() => parseReviewArgs(["--swarm", "--json"]), /--swarm requires a value/);
+});
+
+test("parseReviewArgs still accepts the retired --router and --specialists flags and drops their values", () => {
+  assert.deepEqual(parseReviewArgs(["--router", "max", "main", "--specialists", "security,frontend"]), {
+    base: "main",
+    head: undefined,
+    swarm: undefined,
+    retiredFleetFlags: true,
+    format: "pretty",
+    wait: true,
+    timeoutMs: 480_000,
+    ...CONTEXT_DEFAULTS,
+  });
+  assert.equal(parseReviewArgs(["--router=manual"]).retiredFleetFlags, true);
+  assert.equal(parseReviewArgs(["--specialists=governance"]).retiredFleetFlags, true);
+  assert.equal(parseReviewArgs(["--router", "--json"]).format, "json");
 });
 
 test("parseReviewArgs reads machine output, wait, and timeout flags (#1286)", () => {
@@ -142,8 +120,8 @@ test("parseReviewArgs reads machine output, wait, and timeout flags (#1286)", ()
     {
       base: "main",
       head: "HEAD",
-      router: undefined,
-      specialists: [],
+      swarm: undefined,
+      retiredFleetFlags: false,
       format: "json",
       wait: false,
       timeoutMs: 12_500,
@@ -177,8 +155,8 @@ test("parseReviewArgs reads context, thread, idempotency, and webhook flags", ()
     {
       base: "main",
       head: undefined,
-      router: undefined,
-      specialists: [],
+      swarm: undefined,
+      retiredFleetFlags: false,
       format: "pretty",
       wait: true,
       timeoutMs: 480_000,
@@ -942,6 +920,41 @@ test("cmdReview --json sends context, thread, and webhook fields and keeps the s
     const envelope = JSON.parse(captured.stdout[0]!);
     assert.equal(envelope.webhook_secret, "once-only-secret");
     assert.equal(envelope.thread.slug, "local/feat-x");
+  });
+});
+
+test("cmdReview sends swarm, never router or specialists, and warns once about the retired flags", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    const mock = mockReviewFetch([{ status: 202, body: { job_id: "job_swarm", status: "queued" } }]);
+    const captured = await captureReviewOutput(() =>
+      cmdReview(["main", "--json", "--no-wait", "--swarm", "normal", "--router", "max", "--specialists", "security"]),
+    );
+    assert.equal(captured.error, null);
+    assert.equal(mock.calls(), 1);
+    const payload = mock.posts()[0] as Record<string, unknown>;
+    assert.equal(payload.swarm, "normal");
+    assert.equal("router_mode" in payload, false);
+    assert.equal("specialists" in payload, false);
+    const notices = captured.stderr.filter((line) => line.includes("--router and --specialists are no longer used"));
+    assert.deepEqual(notices, [
+      "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm off|normal|max).",
+    ]);
+    const envelope = JSON.parse(captured.stdout[0]!);
+    assert.equal(envelope.swarm_mode, "normal");
+    assert.deepEqual(envelope.swarm_models, []);
+  });
+});
+
+test("cmdReview sends no swarm field when --swarm is not passed", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    const mock = mockReviewFetch([{ status: 202, body: { job_id: "job_default", status: "queued" } }]);
+    const captured = await captureReviewOutput(() => cmdReview(["main", "--json", "--no-wait"]));
+    assert.equal(captured.error, null);
+    const payload = mock.posts()[0] as Record<string, unknown>;
+    assert.equal("swarm" in payload, false);
+    assert.equal(captured.stderr.some((line) => line.includes("no longer used")), false);
   });
 });
 

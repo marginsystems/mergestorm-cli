@@ -1,6 +1,6 @@
 ---
 name: mergestorm-review
-description: Review a local branch with Mergestorm Vortex specialists before opening a PR, then apply the findings yourself.
+description: Review a local branch with Mergestorm Vortex, alone or in swarm mode across several models, before opening a PR, then apply the findings yourself.
 ---
 
 # Mergestorm review
@@ -57,14 +57,15 @@ Cursor `~/.cursor/mcp.json`:
 
 Ignored bot authors live in Settings → Vortex ("Ignore bot PR authors"), not Agents. Local `review_submit` is a manual review and is not an ignore-list skip.
 
-## Hire policy
+## Swarm mode
 
-Default: omit `router` (account setting).
+Default: omit `swarm` (the account's saved swarm mode).
 
-- `router: "off"` for tiny diffs or docs-only
-- `manual` with pins when the change is clearly one domain: `security` (auth/crypto/input), `frontend` (components), `data` (migrations), `api` (route contracts), `tests` (mostly tests), `performance` (hot paths), `architecture` (cross-module moves)
-- `max` only when the user asks for a full pass
-- Never request `governance` or `seam`. Neither exists for local reviews. Seam runs automatically during Mergestorm stack promotes and is controlled by the Agents settings toggle (default on).
+- `swarm: "off"`: Haiku alone, 1 credit. Use it for tiny diffs or docs-only changes.
+- `swarm: "normal"`: Haiku and Luna, every finding posted with duplicates merged, 2 credits.
+- `swarm: "max"`: Haiku, Luna and DeepSeek, all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding, 3 credits. Use it only when the user asks for the strongest pass.
+- Swarm needs an active paid plan; without one the review runs as `off`.
+- `router` and `specialists` are ignored: Vortex specialists were replaced by swarm mode. The Seam and Governance specialists are account toggles in Agents settings and do not run on local reviews.
 
 ## Submit
 
@@ -97,7 +98,7 @@ Read `findings.inline` (and `off_diff` / `offDiff`) sorted by severity. Fix or e
 
 ```bash
 mg review --json --context "…"
-# optional: --router … --specialists … --context-file … --thread … --wait / --no-wait --timeout
+# optional: --swarm off|normal|max --context-file … --thread … --wait / --no-wait --timeout
 # context files must live inside the repo under review
 ```
 

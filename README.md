@@ -27,7 +27,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.71`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.73`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -48,12 +48,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.71                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.73                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.71: Watch: throttled heads wake you at once        │
+│       ▀       New in v0.3.73: Stack recovery: resume-seam, land PR, sync     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -87,30 +87,41 @@ mergestorm account list [--json]  Saved accounts (up to 3), the active one marke
 mergestorm account use <name>   Make <name> the active account
 mergestorm account remove <name>  Log out of <name> and revoke its key
 mergestorm review [base] [head] Review git diff base...head (default: origin/HEAD or main or master)
+mergestorm pr <owner/repo>#<n>  Fetch the latest Vortex PR review (`--start`, `--wait`, `--after-sha`, `--pass`, `--after-pass`)
 mergestorm status <job_id>      Fetch a review job (envelope; --json --wait --timeout)
-mergestorm status               Tabbed Status / Usage / Jobs browser (TTY)
+mergestorm status               Tabbed Status / Usage / Jobs / Config browser (TTY)
 mergestorm credits [--json]     Usage panel (bar + last 5 jobs); tabbed browser on a TTY
 mergestorm jobs [n] [--json]    Recent review jobs (default 10, max 50)
 mergestorm branches [n]         Recently reviewed branches (arrow-pick on TTY)
 mergestorm chain [slug]         Branch review-chain timeline (default: current branch)
 mergestorm whoami [--json]      Active account, key prefix, plan, API base, config path
+mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`)
+mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
 mergestorm skill install --claude|--cursor|--agents  Copy the Mergestorm skills into this repo
 mergestorm thread <slug>        Jobs in a review thread
 mergestorm issue create --title <t>  Open a GitHub issue through Mergestorm, no `gh` (`--body`, `--body-file`, `--label`, `--repo`, `--wait`)
 mergestorm issue wait <n>       Wait for the next Vortex verdict; exits 0 once approved, 4 with points, 8 stalled (`--after-round R`)
 mergestorm issue watch <n>      Background issue wait: silent, then one MS-ISSUE READY / POINTS / STALLED line
-mergestorm stack create [name]  New local stack layer (optional `--onto` / `--trunk` / `--extend`)
-mergestorm stack submit         Push layers, open PRs (`gh`), register via adopt (optional `--extend`, `--server-side`)
+mergestorm queue [list] [--json]  List live and recent bounced merge-queue entries
+mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing
+mergestorm queue rm <entry-id|stack-id> [--json]  Cancel a live merge-queue entry (operator-requested; turns Auto land off)
+mergestorm stack create [name]  New local stack layer (optional `--onto` / `--trunk` / `--extend` and policy flags)
+mergestorm stack submit         Push layers, open PRs (`gh`), register via adopt (optional `--extend`, `--server-side`, policy flags)
 mergestorm stack publish        Publish the current branch through Mergestorm with no GitHub credentials (`--base <branch> --extend` to stack, `--status` to read it)
 mergestorm stack list [--json]  List registered stacks
+mergestorm stack status <stack-id> [--json]  Enriched stack status, checks, blockers, and agent state
+mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review|--auto-patch|--auto-resolve-conflicts|--auto-fix-ci on|off|default] [--json]  Per-stack policy
 mergestorm stack adopt <owner/repo>#<pr>  Import an existing open PR chain
 mergestorm stack restack <stack-id>  Restack descendants
+mergestorm stack resume-seam <stack-id> [--json]  Re-queue a stuck seam review at the live head
+mergestorm stack ensure-land-pr <stack-id> [--json]  Open or find the land PR for a fully promoted review unit
+mergestorm stack sync <stack-id> [--json]  Re-sync stack topology, CI, and display state from GitHub
 mergestorm stack land <stack-id>     Land / promote (into review unit when present)
 mergestorm stack wait <stack-id> [--timeout <s>]  Wait for stack attention (default 45s, max 300s; 0 = one snapshot, no wait)
 mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <text>] [--max <min>] [--head <sha>] [--json]  Background stack watcher (see below)
 mergestorm stack reset --force  Clear local authoring state (not branches/PRs)
-mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --preview   List a Vortex review's finding ids and the seam gate
-mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --finding <id> --reason <text>  Dismiss verified-wrong findings (`--all` for the whole review, `--evidence <url>`, `--json`)
+mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview   List a Vortex review's finding ids and the seam gate
+mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>  Dismiss verified-wrong findings (`--all` for the whole review, `--evidence <url>`, `--json`)
 ```
 
 ### Watching a stack in the background
@@ -132,6 +143,17 @@ mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --finding <id> --
 ```bash
 mg stack watch 11111111-1111-4111-8111-111111111111 --head "$(git rev-parse HEAD)"
 ```
+
+### Bounded stack recovery (`v0.3.73+`)
+
+When a stack hits a recoverable server-side state with no active Vortex or Cyclone run, use the bounded recovery subcommands instead of closing or manually recreating the stack:
+
+- `mg stack resume-seam <stack-id> [--json]` — re-queues a stuck seam review at the live head (`seam_review_stuck`).
+- `mg stack ensure-land-pr <stack-id> [--json]` — opens or returns the land PR for a fully promoted review unit (`land_pr_unavailable`).
+- `mg stack sync <stack-id> [--json]` — re-syncs stack topology, CI, and display state from GitHub.
+- `mg queue rm <entry-id|stack-id> [--json]` — operator-requested cancellation of a live merge-queue entry (turns Auto land off with reason `cancelled`; do not re-arm Auto land automatically unless requested).
+
+Closing a stack stays out of automatic recovery, and a missing or closed stack is never treated as a confirmed landing.
 
 ### Dismissing a finding
 
@@ -162,7 +184,7 @@ Both paths are one command:
 
 `mg stack submit --server-side` and `mg stack publish` are for a machine that can reach Mergestorm but cannot authenticate to GitHub, such as a cloud coding sandbox. They never run `gh`, `git push` or `git fetch`. `mg` reads your commits from the local repository and sends them to Mergestorm with your API key; Mergestorm writes those exact commits and the branch on GitHub as the Surge App, opens a ready pull request, and registers the stack. Surge must be installed on the repository and your linked GitHub account needs write access to it.
 
-The stack is registered with Auto land on for a new stack (`--auto-land off` to keep it off). Auto patch and Auto review follow the stack, repository and account settings like any other stack; `--auto-patch` and `--auto-review` pin them on the stack after it is registered. Send later commits with `mg stack publish`.
+The stack is registered with Auto land on for a new stack (`--auto-land off` to keep it off). Inside a Breeze chat (`MERGESTORM_CHAT_ID`) a new stack starts with Auto land off instead, and `--auto-land on` turns it on. Auto patch and Auto review follow the stack, repository and account settings like any other stack; `--auto-patch` and `--auto-review` pin them on the stack after it is registered. Send later commits with `mg stack publish`.
 
 ```bash
 mg issue create --title "The thing is broken" --body-file issue.md --label bug --json   # no gh
@@ -211,18 +233,20 @@ Logs out of the active account (or the one named with `--account`): revokes that
 
 ### `review [base] [head]`
 
-Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — Core plus a Max fleet can exceed 3 minutes). The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. GitHub Vortex will read house-rule files in a later PR (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules). That ingest is not shipping yet.
+Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a `max` swarm can exceed 3 minutes). The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. GitHub Vortex will read house-rule files in a later PR (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules). That ingest is not shipping yet.
 
 ```bash
 mergestorm review              # discovered trunk (origin/HEAD, main, or master)...HEAD
 mergestorm review develop      # develop...HEAD
 mergestorm review main feat/x  # main...feat/x
-mergestorm review main --router max
-mergestorm review main --router manual --specialists security,frontend
+mergestorm review main --swarm normal
+mergestorm review main --swarm max
 mergestorm review --json --context "focus on auth" --context-file docs/adr/007.md
 ```
 
-`--router` is the same smart-router mode as Agents settings (`off` / `standard` / `max` / `manual`). `--specialists` pins or invokes lanes on that request (comma-separated). Omit both to use the signed-in user's saved fleet settings (paid default is Standard, same as the dashboard). Manual accepts up to 5 lane ids — the same cap as Agents (the smart router caps `standard` at 3 and `max` at 5).
+`--swarm` picks how many models run the first review: `off` is Haiku alone (1 credit); `normal` adds Luna and posts every finding with duplicates merged (2 credits); `max` adds Luna and DeepSeek and posts all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding (3 credits). Omit it to use the signed-in user's saved swarm mode from the dashboard. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode> (<models>)` when a swarm ran.
+
+`--router` and `--specialists` are no longer used: Vortex specialists were replaced by swarm mode. Both flags are still accepted so old scripts keep working; passing either prints one notice on stderr and sends nothing for it.
 
 `--context` is author guidance (or `--context -` to read stdin). `--context-file` is repeatable up to 10 files (16 KB each, 60 KB total). `--idempotency-key` replays a prior 202 for the same key. `--webhook-url` must be https; the one-time `webhook_secret` is printed only in `--json` output. Webhook delivery is best-effort (no retry).
 
@@ -242,7 +266,7 @@ In the interactive shell, Ctrl+C during the wait detaches (job keeps running) �
 
 ### `status <job_id>`
 
-Fetches a job by id. One-shot default (and `--json` in either mode) prints the same `mergestorm.review_job/v1` object as `review --json`. `--wait [--timeout seconds]` polls until the job finishes; timeout is exit 5 with the id in the object. In the shell, default output is pretty (requested vs run specialists and credits).
+Fetches a job by id. One-shot default (and `--json` in either mode) prints the same `mergestorm.review_job/v1` object as `review --json`. `--wait [--timeout seconds]` polls until the job finishes; timeout is exit 5 with the id in the object. In the shell, default output is pretty (swarm mode and models, specialists that ran on older jobs, and credits).
 
 ### `credits` / `jobs` / `whoami`
 

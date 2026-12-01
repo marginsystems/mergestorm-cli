@@ -32,6 +32,7 @@ const SETTINGS_BODY = {
   vortex_auto_overflow_enabled: false,
   vortex_skip_all_clear_comments: false,
   vortex_seam_specialist_enabled: true,
+  vortex_governance_specialist_enabled: false,
   auto_land_default: false,
   auto_land_settle_seconds: 60,
   merge_queue_batch_enabled: false,
@@ -44,84 +45,85 @@ const SETTINGS_BODY = {
 
 // --- parseSettingsArgs --------------------------------------------------------
 
-test("parseSettingsArgs maps --auto-patch off to auto_patch_enabled: false", () => {
-  const parsed = parseSettingsArgs(["--auto-patch", "off"]);
-  assert.deepEqual(parsed, { json: false, patch: { auto_patch_enabled: false } });
-});
-
-test("parseSettingsArgs maps the Cyclone automation flags", () => {
-  assert.deepEqual(parseSettingsArgs(["--auto-resolve-conflicts", "on", "--auto-fix-ci=off"]), {
-    json: false,
-    patch: { auto_resolve_conflicts_enabled: true, auto_fix_ci_enabled: false },
-  });
-});
-
-test("parseSettingsArgs maps --cyclone-skip-ci off to cyclone_skip_ci_enabled: false", () => {
-  const parsed = parseSettingsArgs(["--cyclone-skip-ci", "off"]);
-  assert.deepEqual(parsed, { json: false, patch: { cyclone_skip_ci_enabled: false } });
-  assert.deepEqual(parseSettingsArgs(["--cyclone-skip-ci=on"]).patch, { cyclone_skip_ci_enabled: true });
-});
-
-test("parseSettingsArgs maps --cyclone-patch-unverified to cyclone_patch_unverified_languages", () => {
-  assert.deepEqual(parseSettingsArgs(["--cyclone-patch-unverified", "on"]), {
-    json: false,
-    patch: { cyclone_patch_unverified_languages: true },
-  });
-  assert.deepEqual(parseSettingsArgs(["--cyclone-patch-unverified=off"]).patch, {
-    cyclone_patch_unverified_languages: false,
-  });
-});
-
-test("parseSettingsArgs maps --auto-land on to auto_land_default: true", () => {
-  const parsed = parseSettingsArgs(["--auto-land", "on"]);
-  assert.deepEqual(parsed, { json: false, patch: { auto_land_default: true } });
-  assert.deepEqual(parseSettingsArgs(["--auto-land=off"]).patch, { auto_land_default: false });
-});
-
-test("parseSettingsArgs maps --merge-queue-batch and a batch size from 2 through 10", () => {
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-batch", "on", "--merge-queue-batch-size", "6"]), {
-    json: false,
-    patch: { merge_queue_batch_enabled: true, merge_queue_batch_size: 6 },
-  });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-batch=off"]).patch, { merge_queue_batch_enabled: false });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-batch-size=2"]).patch, { merge_queue_batch_size: 2 });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-batch-size", "10"]).patch, { merge_queue_batch_size: 10 });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-overdrive", "on"]).patch, { merge_queue_overdrive: true });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-overdrive=off"]).patch, { merge_queue_overdrive: false });
-  assert.deepEqual(parseSettingsArgs(["--issue-review", "on"]).patch, { issue_review_enabled: true });
-  assert.deepEqual(parseSettingsArgs(["--issue-review=off"]).patch, { issue_review_enabled: false });
-  for (const args of [
-    ["--merge-queue-batch-size"], ["--merge-queue-batch-size", "1"], ["--merge-queue-batch-size", "11"],
-    ["--merge-queue-batch-size", "on"], ["--merge-queue-batch-size", "3.5"], ["--merge-queue-batch-size="],
-  ]) {
-    assert.throws(
-      () => parseSettingsArgs(args),
-      (err: unknown) =>
-        err instanceof Error &&
-        err.message === "--merge-queue-batch-size takes a whole number from 2 through 10.",
-      args.join(" "),
-    );
+test("parseSettingsArgs maps each flag, in both value forms, to its settings patch", () => {
+  const rows: Array<[string[], "all" | "patch" | "repo", unknown]> = [
+    [["--auto-patch", "off"], "all", { json: false, patch: { auto_patch_enabled: false } }],
+    [["--auto-resolve-conflicts", "on", "--auto-fix-ci=off"], "all",
+      { json: false, patch: { auto_resolve_conflicts_enabled: true, auto_fix_ci_enabled: false } }],
+    [["--cyclone-skip-ci", "off"], "all", { json: false, patch: { cyclone_skip_ci_enabled: false } }],
+    [["--cyclone-skip-ci=on"], "patch", { cyclone_skip_ci_enabled: true }],
+    [["--cyclone-patch-unverified", "on"], "all", { json: false, patch: { cyclone_patch_unverified_languages: true } }],
+    [["--cyclone-patch-unverified=off"], "patch", { cyclone_patch_unverified_languages: false }],
+    [["--auto-land", "on"], "all", { json: false, patch: { auto_land_default: true } }],
+    [["--auto-land=off"], "patch", { auto_land_default: false }],
+    [["--merge-queue-batch", "on", "--merge-queue-batch-size", "6"], "all",
+      { json: false, patch: { merge_queue_batch_enabled: true, merge_queue_batch_size: 6 } }],
+    [["--merge-queue-batch=off"], "patch", { merge_queue_batch_enabled: false }],
+    [["--merge-queue-batch-size=2"], "patch", { merge_queue_batch_size: 2 }],
+    [["--merge-queue-batch-size", "10"], "patch", { merge_queue_batch_size: 10 }],
+    [["--merge-queue-overdrive", "on"], "patch", { merge_queue_overdrive: true }],
+    [["--merge-queue-overdrive=off"], "patch", { merge_queue_overdrive: false }],
+    [["--issue-review", "on"], "patch", { issue_review_enabled: true }],
+    [["--issue-review=off"], "patch", { issue_review_enabled: false }],
+    [["--merge-queue-lands-alone", "db/migrate/**, **/*.sql"], "patch", { merge_queue_lands_alone_paths: ["db/migrate/**", "**/*.sql"] }],
+    [["--merge-queue-lands-alone=default"], "patch",
+      { merge_queue_lands_alone_paths: ["**/migrations/**", "db/migrate/**", ".github/workflows/**"] }],
+    [["--merge-queue-lands-alone", "none"], "patch", { merge_queue_lands_alone_paths: [] }],
+    [["--repo", "acme/app", "--merge-queue-lands-alone", "none", "--merge-queue-batch-size", "6", "--merge-queue-batch", "inherit"], "repo",
+      { owner: "acme", repo: "app", patch: { merge_queue_lands_alone_paths: [], merge_queue_batch_size: 6, merge_queue_batch_enabled: null } }],
+    [["--auto-land-settle", "30"], "all", { json: false, patch: { auto_land_settle_seconds: 30 } }],
+    [["--auto-land-settle=300"], "patch", { auto_land_settle_seconds: 300 }],
+    [["--auto-land-settle", "15"], "patch", { auto_land_settle_seconds: 15 }],
+    [["--vortex-skip-all-clear", "on"], "patch", { vortex_skip_all_clear_comments: true }],
+    [["--vortex-skip-all-clear=off"], "patch", { vortex_skip_all_clear_comments: false }],
+    [["--vortex-skip-check", "neutral", "--vortex-findings=failure", "--cyclone-fail-check", "neutral"], "patch",
+      { vortex_bot_skip_check: "neutral", vortex_findings_check: "failure", cyclone_patch_failure_check: "neutral" }],
+    [["--vortex-findings", "success"], "patch", { vortex_findings_check: "success" }],
+  ];
+  for (const [args, part, expected] of rows) {
+    const parsed = parseSettingsArgs(args);
+    assert.deepEqual(part === "all" ? parsed : parsed[part], expected, args.join(" "));
   }
-  assert.throws(() => parseSettingsArgs(["--merge-queue-batch", "4"]), /--merge-queue-batch takes on or off\./);
 });
 
-test("parseSettingsArgs maps --merge-queue-lands-alone to a list, default or none, and never eats the next flag", () => {
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-lands-alone", "db/migrate/**, **/*.sql"]).patch, {
-    merge_queue_lands_alone_paths: ["db/migrate/**", "**/*.sql"],
-  });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-lands-alone=default"]).patch, {
-    merge_queue_lands_alone_paths: ["**/migrations/**", "db/migrate/**", ".github/workflows/**"],
-  });
-  assert.deepEqual(parseSettingsArgs(["--merge-queue-lands-alone", "none"]).patch, { merge_queue_lands_alone_paths: [] });
-  for (const args of [["--merge-queue-lands-alone"], ["--merge-queue-lands-alone", "--json"], ["--merge-queue-lands-alone", "a b"]]) {
-    assert.throws(() => parseSettingsArgs(args), /--merge-queue-lands-alone takes a comma-separated list of path patterns, default, or none\./);
-  }
-  assert.deepEqual(parseSettingsArgs(["--repo", "acme/app", "--merge-queue-lands-alone", "none", "--merge-queue-batch-size", "6", "--merge-queue-batch", "inherit"]).repo, {
-    owner: "acme",
-    repo: "app",
-    patch: { merge_queue_lands_alone_paths: [], merge_queue_batch_size: 6, merge_queue_batch_enabled: null },
-  });
-  assert.throws(() => parseSettingsArgs(["--repo", "acme/app", "--merge-queue-batch-size", "11"]), /from 2 through 10, or inherit, with --repo/);
+test("parseSettingsArgs rejects bad values, out-of-range numbers, and unknown or read-only flags with a usage error", () => {
+  const usage = (pattern: RegExp) => (err: unknown) => err instanceof CommandError && err.code === "usage" && pattern.test(err.message);
+  const message = (pattern: RegExp) => (err: unknown) => err instanceof Error && pattern.test(err.message);
+  const batchSize = message(/^--merge-queue-batch-size takes a whole number from 2 through 10\.$/);
+  const landsAlone = message(/--merge-queue-lands-alone takes a comma-separated list of path patterns, default, or none\./);
+  const settle = usage(/15 through 300/);
+  const onOff = usage(/takes on or off/);
+  const anyUsage = usage(/./);
+  const rows: Array<[string[], (err: unknown) => boolean]> = [
+    [["--merge-queue-batch-size"], batchSize],
+    [["--merge-queue-batch-size", "1"], batchSize],
+    [["--merge-queue-batch-size", "11"], batchSize],
+    [["--merge-queue-batch-size", "on"], batchSize],
+    [["--merge-queue-batch-size", "3.5"], batchSize],
+    [["--merge-queue-batch-size="], batchSize],
+    [["--merge-queue-batch", "4"], message(/--merge-queue-batch takes on or off\./)],
+    [["--merge-queue-lands-alone"], landsAlone],
+    [["--merge-queue-lands-alone", "--json"], landsAlone],
+    [["--merge-queue-lands-alone", "a b"], landsAlone],
+    [["--repo", "acme/app", "--merge-queue-batch-size", "11"], message(/from 2 through 10, or inherit, with --repo/)],
+    [["--auto-land-settle"], settle],
+    [["--auto-land-settle", "14"], settle],
+    [["--auto-land-settle", "301"], settle],
+    [["--auto-land-settle", "on"], settle],
+    [["--auto-land-settle", "30.5"], settle],
+    [["--auto-land-settle", "-30"], settle],
+    [["--auto-land-settle="], settle],
+    [["--auto-review", "true"], onOff],
+    [["--auto-review=yes"], onOff],
+    [["--auto-review"], onOff],
+    ...["--cyclone-connected", "--github-connected", "--definitely-not-a-setting"].map((flag): [string[], (err: unknown) => boolean] =>
+      [[flag, "on"], (err: unknown) => err instanceof CommandError && err.code === "usage" && err.message.includes(flag)]),
+    [["--vortex-findings", "none"], anyUsage],
+    [["--vortex-skip-check", "on"], anyUsage],
+    [["--cyclone-fail-check"], anyUsage],
+    [["--cyclone-fail-check", "success"], anyUsage],
+  ];
+  for (const [args, rejects] of rows) assert.throws(() => parseSettingsArgs(args), rejects, args.join(" "));
 });
 
 test("formatSettingsLines prints the batch size as a plain number and the settle wait in seconds", () => {
@@ -129,26 +131,6 @@ test("formatSettingsLines prints the batch size as a plain number and the settle
   assert.match(text, /Merge queue batch size \(pull requests\)\s+6\n/);
   assert.doesNotMatch(text, /Merge queue batch size \(pull requests\)\s+6s/);
   assert.match(text, /Auto land settle \(seconds\)\s+60s/);
-});
-
-test("parseSettingsArgs maps --auto-land-settle to whole seconds from 15 through 300", () => {
-  assert.deepEqual(parseSettingsArgs(["--auto-land-settle", "30"]), {
-    json: false,
-    patch: { auto_land_settle_seconds: 30 },
-  });
-  assert.deepEqual(parseSettingsArgs(["--auto-land-settle=300"]).patch, { auto_land_settle_seconds: 300 });
-  assert.deepEqual(parseSettingsArgs(["--auto-land-settle", "15"]).patch, { auto_land_settle_seconds: 15 });
-  for (const args of [
-    ["--auto-land-settle"], ["--auto-land-settle", "14"], ["--auto-land-settle", "301"],
-    ["--auto-land-settle", "on"], ["--auto-land-settle", "30.5"], ["--auto-land-settle", "-30"],
-    ["--auto-land-settle="],
-  ]) {
-    assert.throws(
-      () => parseSettingsArgs(args),
-      (e: unknown) => e instanceof CommandError && e.code === "usage" && /15 through 300/.test(e.message),
-      JSON.stringify(args),
-    );
-  }
 });
 
 test("human settings print the Auto land settle seconds", () => {
@@ -171,6 +153,8 @@ test("parseSettingsArgs collects every flag with both value forms", () => {
     "off",
     "--vortex-skip-all-clear=on",
     "--vortex-seam=on",
+    "--vortex-governance",
+    "on",
     "--auto-land",
     "on",
     "--json",
@@ -186,51 +170,9 @@ test("parseSettingsArgs collects every flag with both value forms", () => {
     vortex_auto_overflow_enabled: false,
     vortex_skip_all_clear_comments: true,
     vortex_seam_specialist_enabled: true,
+    vortex_governance_specialist_enabled: true,
     auto_land_default: true,
   });
-});
-
-test("parseSettingsArgs maps --vortex-skip-all-clear to vortex_skip_all_clear_comments", () => {
-  assert.deepEqual(parseSettingsArgs(["--vortex-skip-all-clear", "on"]).patch, {
-    vortex_skip_all_clear_comments: true,
-  });
-  assert.deepEqual(parseSettingsArgs(["--vortex-skip-all-clear=off"]).patch, {
-    vortex_skip_all_clear_comments: false,
-  });
-});
-
-test("parseSettingsArgs rejects values other than on|off", () => {
-  for (const argv of [
-    ["--auto-review", "true"],
-    ["--auto-review=yes"],
-    ["--auto-review"],
-  ]) {
-    assert.throws(
-      () => parseSettingsArgs(argv),
-      (err: unknown) =>
-        err instanceof CommandError &&
-        err.code === "usage" &&
-        /takes on or off/.test(err.message),
-      argv.join(" "),
-    );
-  }
-});
-
-test("parseSettingsArgs rejects unknown and read-only flags", () => {
-  for (const flag of [
-    "--cyclone-connected",
-    "--github-connected",
-    "--definitely-not-a-setting",
-  ]) {
-    assert.throws(
-      () => parseSettingsArgs([flag, "on"]),
-      (err: unknown) =>
-        err instanceof CommandError &&
-        err.code === "usage" &&
-        err.message.includes(flag),
-      flag,
-    );
-  }
 });
 
 test("SETTINGS_FLAGS covers only the writable allowlist", () => {
@@ -372,21 +314,6 @@ test("cmdSettings surfaces the API message when a PATCH is rejected", async () =
       err instanceof CommandError &&
       err.message === "Connect Cyclone to enable auto-patch.",
   );
-});
-
-test("enum flags accept their declared values and reject boolean or invalid values", () => {
-  assert.deepEqual(parseSettingsArgs([
-    "--vortex-skip-check", "neutral", "--vortex-findings=failure", "--cyclone-fail-check", "neutral",
-  ]).patch, {
-    vortex_bot_skip_check: "neutral", vortex_findings_check: "failure", cyclone_patch_failure_check: "neutral",
-  });
-  assert.deepEqual(parseSettingsArgs(["--vortex-findings", "success"]).patch, { vortex_findings_check: "success" });
-  for (const args of [
-    ["--vortex-findings", "none"], ["--vortex-skip-check", "on"], ["--cyclone-fail-check"],
-    ["--cyclone-fail-check", "success"],
-  ]) {
-    assert.throws(() => parseSettingsArgs(args), (e: unknown) => e instanceof CommandError && e.code === "usage");
-  }
 });
 
 test("ignore bot parser requires an operation and valid login", () => {

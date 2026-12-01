@@ -11,9 +11,10 @@ import { stackWatchObligation, type StackWatchObligation } from "../stack-watch-
 import { parseAdoptTarget, withWatch } from "./stack.js";
 
 const DISMISS_USAGE = [
-  "usage: mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id>",
+  "usage: mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>]",
   "         (--finding <id> [--finding <id>…] | --all) --reason <text> [--evidence <url>] [--json]",
-  "       mergestorm dismiss <owner/repo>#<n> --head <sha> --review <id> --preview [--json]",
+  "       mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview [--json]",
+  "  Without --review, the Vortex review at --head that holds the findings is used.",
 ].join("\n");
 
 export type ParsedDismissArgs = PrFindingDismissInput & { json: boolean };
@@ -59,7 +60,6 @@ export function parseDismissArgs(args: string[]): ParsedDismissArgs {
     throw usage("name the PR as <owner/repo>#<n>");
   }
   if (!/^[0-9a-f]{40}$/.test(headSha)) throw usage("--head needs the full 40-character PR head SHA");
-  if (reviewId === undefined) throw usage("--review is required");
   if (!preview) {
     if (all && findingIds.length > 0) throw usage("pass --finding or --all, not both");
     if (!all && findingIds.length === 0) throw usage("pass --finding <id> for each finding, or --all for the whole review");
@@ -68,7 +68,7 @@ export function parseDismissArgs(args: string[]): ParsedDismissArgs {
   return {
     ...parsedTarget,
     headSha,
-    reviewId,
+    ...(reviewId !== undefined ? { reviewId } : {}),
     findingIds: all ? [] : findingIds,
     scope: all ? "review" : "findings",
     ...(reason !== undefined ? { reason } : {}),

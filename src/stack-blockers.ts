@@ -346,6 +346,7 @@ function cycloneHandoffAtHead(stack: StackDto, layer: StackLayerDto, nowMs: numb
 const CYCLONE_HANDOFF_WORDS: Readonly<Record<string, string>> = {
   failed: "Cyclone's patch failed, so it pushed nothing",
   fix_held: "Cyclone wrote a fix and held it on purpose, so it pushed nothing",
+  push_blocked_by_rules: "GitHub refused Cyclone's push by this repository's rules; add the Mergestorm Cyclone app to their bypass list",
   auto_patch_off: "auto-patch is off for this stack",
   stack_auto_patch_off: "auto-patch is off for this stack",
   repo_auto_patch_off: "auto-patch is off for this repository and this stack does not turn it on",
@@ -389,7 +390,7 @@ const CYCLONE_HANDOFF_WORDS: Readonly<Record<string, string>> = {
 
 function cycloneHandoffWords(reason: string, detail?: string | null): string {
   const words = CYCLONE_HANDOFF_WORDS[reason] ?? reason.replaceAll("_", " ");
-  const held = reason === CYCLONE_FIX_HELD_REASON || reason === CYCLONE_CI_FIX_HELD_REASON;
+  const held = reason === CYCLONE_FIX_HELD_REASON || reason === CYCLONE_CI_FIX_HELD_REASON || reason === "push_blocked_by_rules";
   return held && detail?.trim() ? `${words}: ${detail.trim()}` : words;
 }
 
@@ -525,9 +526,13 @@ function vortexIdleSkipBlocker(layer: StackLayerDto): { blocker: string; skipRea
   return null;
 }
 
+function startReviewCommand(stack: StackDto, layer: StackLayerDto): string {
+  return `mergestorm pr ${stack.owner}/${stack.repo}#${layer.prNumber} --start${layer.headSha ? ` --head ${layer.headSha}` : ""}`;
+}
+
 function vortexSkippedSteps(stack: StackDto, layer: StackLayerDto, skipReason: string): string {
   const head = layer.headSha ?? "its live head";
-  const mention = `comment @mergestorm-vortex review on #${layer.prNumber}`;
+  const startOne = `start a review with ${startReviewCommand(stack, layer)} or the MCP tool review_start_pr`;
   if (skipReason === "auto_review_off") {
     const slug = `${stack.owner}/${stack.repo}`;
     const where =
@@ -540,23 +545,32 @@ function vortexSkippedSteps(stack: StackDto, layer: StackLayerDto, skipReason: s
             : `for ${slug} or for this stack`;
     const lead = `Vortex auto-review is off ${where}, so it skipped #${layer.prNumber} at ${head} and Auto land waits for a review that will not come. Do not patch or push for this.`;
     if (stack.vortexReviewOff === "repo_auto_review_off") {
-      return `${lead} Tell the human: turning auto-review on for this stack only (mg stack set ${stack.id} --auto-review on) queues a review of this head by itself. Turning it on for the repository (mg settings --repo ${slug} --auto-review on) applies from the next push and queues nothing, so this head still needs a mention. To review only this head and leave auto-review off, ${mention}.`;
+      return `${lead} Tell the human: turning auto-review on for this stack only (mg stack set ${stack.id} --auto-review on) queues a review of this head by itself. Turning it on for the repository (mg settings --repo ${slug} --auto-review on) applies from the next push and queues nothing, so this head still needs a review started by hand. To review only this head and leave auto-review off, ${startOne}.`;
     }
     const sinceTurnedOn = stack.vortexReviewOff
       ? ""
-      : ` If auto-review has been turned back on since this head was pushed, the skip is from before that and nothing re-queues it: ${mention}.`;
-    return `${lead} Tell the human: turning auto-review on (mg stack set ${stack.id} --auto-review on, or the account setting in the dashboard) queues a review of this head by itself. To review only this head and leave auto-review off, ${mention}.${sinceTurnedOn}`;
+      : ` If auto-review has been turned back on since this head was pushed, the skip is from before that and nothing re-queues it: ${startOne}.`;
+    return `${lead} Tell the human: turning auto-review on (mg stack set ${stack.id} --auto-review on, or the account setting in the dashboard) queues a review of this head by itself. To review only this head and leave auto-review off, ${startOne}.${sinceTurnedOn}`;
   }
   if (skipReason === "ignored_author") {
-    return `Vortex skipped #${layer.prNumber} at ${head} because the PR's author is on the account's ignored authors list, so Auto land waits for a review that will not come. Do not patch or push for this. To review this head once, ${mention}. To have this author's PRs reviewed by themselves, tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings.`;
+    return `Vortex skipped #${layer.prNumber} at ${head} because the PR's author is on the account's ignored authors list, so Auto land waits for a review that will not come. Do not patch or push for this. To review this head once, ${startOne}. To have this author's PRs reviewed by themselves, tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings.`;
   }
   if (skipReason === "repo_disabled") {
-    return `Vortex skipped #${layer.prNumber} at ${head} because reviews are turned off for ${stack.owner}/${stack.repo}, so Auto land waits for a review that will not come. Do not patch or push for this, and a mention will not run a review while the repository is off. Tell the human to turn the repository on in the Mergestorm dashboard; after that a push or a comment @mergestorm-vortex review on #${layer.prNumber} runs the review.`;
+    return `Vortex skipped #${layer.prNumber} at ${head} because reviews are turned off for ${stack.owner}/${stack.repo}, so Auto land waits for a review that will not come. Do not patch or push for this, and starting a review will not run one while the repository is off. Tell the human to turn the repository on in the Mergestorm dashboard; after that a push or ${startReviewCommand(stack, layer)} runs the review.`;
   }
   if (skipReason === "incomplete") {
-    return `Vortex reviewed only some of the files in #${layer.prNumber} at ${head} and left the rest unreviewed, so Auto land waits for full coverage. Do not patch or push for this. To review the remaining files, ${mention} (the Continue button on the stack is unrelated), or tell the human to do it; turning on automatic overflow reviews in the dashboard settings covers this for later heads.`;
+    const coverage = layer.agentRuns?.find((run) => run.agent === "vortex" && run.status === "incomplete")?.coverage;
+    if ((coverage?.unreadable ?? 0) > 0) {
+      const unread = coverage?.unread ?? [];
+      const named = unread.length > 0 ? `: ${unread.map((path) => `\`${path}\``).join(", ")}` : "";
+      const partial = (coverage?.unreadable ?? 0) > unread.length
+        ? ` This status names ${unread.length} of them; post the comment for the files you know and Vortex's refusal reply names the rest.`
+        : "";
+      return `Vortex cannot read ${coverage?.unreadable} file(s) in #${layer.prNumber} at ${head}${named}. They are too large for a review pass, so starting another review reads the same files and changes nothing, and Auto land waits for full coverage. Do not patch or push for this. Read those files yourself at this head, then post on #${layer.prNumber} a comment whose first line is mergestorm-loop: dismiss, followed by one line per unread file that starts with its path, then what you checked (gh pr comment ${layer.prNumber} --repo ${stack.owner}/${stack.repo} --body-file <file>). Vortex records the files as read by you at this head and Auto land goes on; it refuses a comment that leaves a file out and names the missing ones.${partial} If you cannot judge the files, tell the human.`;
+    }
+    return `Vortex reviewed only some of the files in #${layer.prNumber} at ${head} and left the rest unreviewed, so Auto land waits for full coverage. Do not patch or push for this. To review the remaining files, ${startOne} (the Continue button on the stack is unrelated), or tell the human to do it; turning on automatic overflow reviews in the dashboard settings covers this for later heads.`;
   }
-  return `Vortex skipped #${layer.prNumber} at ${head} because it could not confirm billing for this account, so Auto land waits for a review that will not come. Do not patch or push for this. Re-run the review: ${mention}. If it is skipped again, tell the human to check the plan and billing in the Mergestorm dashboard.`;
+  return `Vortex skipped #${layer.prNumber} at ${head} because it could not confirm billing for this account, so Auto land waits for a review that will not come. Do not patch or push for this. Re-run the review: ${startOne}. If it is skipped again, tell the human to check the plan and billing in the Mergestorm dashboard.`;
 }
 
 function seamGateBlocker(stack: StackDto, layer: StackLayerDto): NamedBlocker | null {
@@ -627,7 +641,8 @@ function layerAttention(
     }
     if (layer.ciStatus === "failure" || (layer.checks?.failure ?? 0) > 0) {
       const name = layer.checks?.failingName?.trim();
-      return hardBlock(`CI failed${name ? ` — ${name}` : ""}`, "ci_failed");
+      const onBase = ciFailureOnBase(stack, layer);
+      return hardBlock(`CI failed${name ? ` — ${name}` : ""}${onBase ? `. ${onBase}` : ""}`, "ci_failed");
     }
     if (layer.vortexStatus === "failed" && !vortexRetryScheduled(layer) &&
       (!layer.vortexReview?.head_sha || sameHead(layer.vortexReview.head_sha, layer.headSha))) {
@@ -761,6 +776,21 @@ const AUTO_LAND_WAIT_WORDS: Readonly<Record<string, string>> = {
   ci_error: "CI reported an error on this head",
   ci_unknown: "CI on this head is in a state Mergestorm cannot read",
   ci_missing: "no CI run exists for this head",
+  cyclone_running: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)",
+  pr_not_mergeable: "GitHub or Mergestorm's merge check says this PR does not merge cleanly into its base",
+  layer_conflict: "this layer is marked as conflicting with its base",
+  retarget_failed: "moving this PR onto the stack branch failed at this head",
+  members_unreadable: "Mergestorm cannot read the review unit's promoted layers",
+  land_pr_head_moved: "the land PR's head moved after the land check passed",
+  missing_base: "GitHub returned no base commit for this PR",
+  unit_not_live: "the stack's review unit has landed or been abandoned, but a layer is still open",
+  layer_closed: "a layer was closed without merging, and Auto land waits for it to be reopened",
+  not_ready: "the readiness check says this PR is not ready and gives no reason",
+  seam_pending: "the integration review of this layer on the stack branch has not started",
+  seam_reviewing: "the integration review of this layer on the stack branch is running",
+  seam_pending_rereview: "the integration review of this layer on the stack branch waits for a re-review",
+  seam_findings: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear",
+  seam_failed: "the integration review of this layer on the stack branch failed",
 };
 
 function autoLandWaitWords(reason: string): string {
@@ -804,6 +834,12 @@ function autoLandWaitOn(stack: StackDto, layer: StackLayerDto): AutoLandWaitDto 
   return autoLandWaitLayer(stack)?.prNumber === layer.prNumber ? armedAutoLandWait(stack) : null;
 }
 
+function ciFailureOnBase(stack: StackDto, layer: StackLayerDto): string | null {
+  const wait = autoLandWaitOn(stack, layer);
+  if (wait?.reason !== "ci_failure" || !sameHead(wait.headSha, layer.headSha)) return null;
+  return wait.detail?.trim() || null;
+}
+
 function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number): NamedBlocker | null {
   const wait = autoLandWaitOn(stack, layer);
   if (!wait) return null;
@@ -812,7 +848,10 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number)
   const minutes = Math.floor(waited / 60_000);
   switch (wait.reason) {
     case "ci_failure":
-      return { blocker: AUTO_LAND_CI_FAILED_BLOCKER, reason: "ci_failed" };
+      return {
+        blocker: wait.detail?.trim() ? `${AUTO_LAND_CI_FAILED_BLOCKER}. ${wait.detail.trim()}` : AUTO_LAND_CI_FAILED_BLOCKER,
+        reason: "ci_failed",
+      };
     case "ci_pending":
       return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS
         ? {
@@ -1112,7 +1151,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       seamState,
-      steps: `${what}, so Auto land cannot promote it. Do not patch or push for this. Tell the human to click Continue on the stack in the Mergestorm dashboard, which re-queues the seam review at the live head of ${layer.branch}; a new commit pushed to ${layer.branch} also queues one. Then keep watching.`,
+      steps: `${what}, so Auto land cannot promote it. Do not patch or push for this. Re-queue the seam review at the live head of ${layer.branch} with stack_recover (action "resume_seam") or mg stack resume-seam ${stack.id} (or click Continue on the stack in the Mergestorm dashboard). Then keep watching.`,
     };
   }
   if (reason === "auto_land_off" && attention.bounceKind) {
@@ -1158,7 +1197,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       detail: null,
-      steps: `Vortex's review of #${layer.prNumber} at ${layer.headSha ?? "its head"} failed and nothing will run it again by itself, so Auto land waits. There are no findings to fix. Run the review again: comment @mergestorm-vortex review on #${layer.prNumber} (gh pr comment ${layer.prNumber} --repo ${stack.owner}/${stack.repo} --body "@mergestorm-vortex review"); a new commit pushed to ${layer.branch} also queues one. If it fails again, tell the human.`,
+      steps: `Vortex's review of #${layer.prNumber} at ${layer.headSha ?? "its head"} failed and nothing will run it again by itself, so Auto land waits. There are no findings to fix. Run the review again with ${startReviewCommand(stack, layer)} (the MCP tool review_start_pr is the same start), which prints whether Vortex started; a new commit pushed to ${layer.branch} also queues one. If it fails again, tell the human.`,
     };
   }
   const vortexSkip = vortexIdleSkipBlocker(layer);
@@ -1292,6 +1331,10 @@ function landPrMissing(
   const restore = landPrRef != null
     ? `restore it from the closed land PR's head (gh pr view ${landPrRef} --repo ${stack.owner}/${stack.repo} --json headRefOid,state, then git push origin <that sha>:refs/heads/${unit.branch}) and reopen #${landPrRef}`
     : `restore it from the commit it pointed at (git push origin <sha>:refs/heads/${unit.branch})`;
+  const trunkMissing = Boolean(detail && /head invalid|branch.*(missing|deleted|not found)|reference does not exist|no_branch/i.test(detail));
+  const retryEnsure = trunkMissing
+    ? "If the branch exists, tell the human that Mergestorm cannot open the land PR and give them the error above."
+    : `If the branch exists, retry opening or finding the land PR with stack_recover (action "ensure_land_pr") or mg stack ensure-land-pr ${stack.id}; if that fails, tell the human and give them the error above.`;
   return {
     reason: "land_pr_missing",
     attention: {
@@ -1304,7 +1347,7 @@ function landPrMissing(
       headSha,
       branch: unit.branch,
       detail,
-      steps: `Every layer of this stack is merged into ${unit.branch}, but there is no open land PR from ${unit.branch} into ${target} and Mergestorm cannot open one${detail ? ` (${detail})` : ""}, so the stack cannot land. Nothing in the layers needs a change: do not patch or push for this. Check whether the stack branch still exists: git ls-remote origin refs/heads/${unit.branch}. If it is gone (deleting it makes GitHub close the land PR), tell the human: ${restore}, or close the stack if the work is no longer wanted. If the branch exists, tell the human that Mergestorm cannot open the land PR and give them the error above. Do not open a PR into ${target} yourself.`,
+      steps: `Every layer of this stack is merged into ${unit.branch}, but there is no open land PR from ${unit.branch} into ${target} and Mergestorm cannot open one${detail ? ` (${detail})` : ""}, so the stack cannot land. Nothing in the layers needs a change: do not patch or push for this. Check whether the stack branch still exists: git ls-remote origin refs/heads/${unit.branch}. If it is gone (deleting it makes GitHub close the land PR), tell the human: ${restore}, or close the stack if the work is no longer wanted. ${retryEnsure} Do not open a PR into ${target} yourself.`,
     },
   };
 }

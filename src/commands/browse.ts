@@ -15,6 +15,7 @@ import { CommandError } from "../errors.js";
 import { ansi } from "../ui/ansi.js";
 import { humanSummary } from "../ui/human-summary.js";
 import {
+  swarmLabel,
   toReviewJobEnvelope,
   type ReviewJobRow,
 } from "../ui/job-envelope.js";
@@ -115,12 +116,10 @@ export function formatJobDetailLines(row: ReviewJobRow): string[] {
     const n = e.thread.job_number != null ? ` · #${e.thread.job_number}` : "";
     lines.push(`  Thread   ${e.thread.slug}${n}`);
   }
-  if (e.router_mode) lines.push(`  Router   ${e.router_mode}`);
-  if (e.specialists_requested.length > 0) {
-    lines.push(`  Asked    ${e.specialists_requested.join(", ")}`);
-  }
+  const swarm = swarmLabel(e);
+  if (swarm) lines.push(`  Swarm    ${swarm}`);
   if (e.specialists_run.length > 0) {
-    lines.push(`  Run      ${e.specialists_run.join(", ")}`);
+    lines.push(`  Specialists ${e.specialists_run.join(", ")}`);
   }
   if (e.credits) lines.push(`  Credits  ${e.credits.standard} standard`);
   if (e.error) lines.push(ansi.red(`  Error    ${e.error}`));

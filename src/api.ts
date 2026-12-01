@@ -344,6 +344,14 @@ export type PrVortexReview = {
     finding_key: string;
     github_comment_id: number | null;
   }>;
+  github_review_id?: number | null;
+  dismiss_ids?: Array<{
+    dismiss_id: string;
+    path: string;
+    line: number;
+    title: string;
+    severity: string;
+  }>;
   patch_policy: unknown | null;
   /**
    * MS-01: True when the returned row is a resting completion but a newer
@@ -627,7 +635,7 @@ export async function getPrVortexReview(
   repo: string,
   prNumber: number,
   cfg?: Config,
-  opts?: { signal?: AbortSignal; timeoutMs?: number; afterSha?: string } & PrReviewPassSelector,
+  opts?: { signal?: AbortSignal; timeoutMs?: number; afterSha?: string; chatId?: string } & PrReviewPassSelector,
 ): Promise<PrVortexReview> {
   const resolved = cfg ?? (await loadConfig());
   const cleanOwner = owner.trim();
@@ -644,7 +652,7 @@ export async function getPrVortexReview(
   const { status, body, retryAfterSeconds } = await apiFetch(
     resolved,
     `/api/v1/stacks/pr-review?${query.toString()}`,
-    { signal: opts?.signal, timeoutMs: opts?.timeoutMs },
+    { signal: opts?.signal, timeoutMs: opts?.timeoutMs, ...(opts?.chatId ? { headers: { "x-mergestorm-chat-id": opts.chatId } } : {}) },
   );
   if (status === 404) {
     throw new CommandError(
@@ -669,6 +677,42 @@ export async function getPrVortexReview(
     );
   }
   return body as PrVortexReview;
+}
+
+export type PrReviewStart = {
+  started?: boolean;
+  already_running?: boolean;
+  reason?: string;
+  error?: string;
+  head_sha?: string | null;
+  message?: string;
+  [key: string]: unknown;
+};
+
+export type PrReviewStartResult = { status: number; body: PrReviewStart; retryAfterSeconds?: number };
+
+export async function startPrVortexReview(
+  owner: string,
+  repo: string,
+  prNumber: number,
+  cfg?: Config,
+  opts?: { headSha?: string; signal?: AbortSignal },
+): Promise<PrReviewStartResult> {
+  const resolved = cfg ?? (await loadConfig());
+  const chatId = resolveChatId(resolved);
+  const { status, body, retryAfterSeconds } = await apiFetch(resolved, "/api/v1/agents/vortex/review", {
+    method: "POST",
+    signal: opts?.signal,
+    json: {
+      owner,
+      repo,
+      pr_number: prNumber,
+      ...(opts?.headSha ? { head_sha: opts.headSha } : {}),
+      ...(chatId ? { chat_id: chatId } : {}),
+    },
+  });
+  const data = body && typeof body === "object" && !Array.isArray(body) ? (body as PrReviewStart) : {};
+  return { status, body: data, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) };
 }
 
 /** List stacks (Bearer GET /api/v1/stacks). */
@@ -1563,17 +1607,32 @@ async function stackMutation(
   cfg?: Config,
 ): Promise<unknown> {
   const resolved = cfg ?? (await loadConfig());
-  const { status, body } = await apiFetch(
+  const { status, body, retryAfterSeconds } = await apiFetch(
     resolved,
     `/api/v1/stacks/${encodeURIComponent(stackId)}${pathSuffix}`,
     method === "PATCH"
       ? { method, json }
       : { method, json: json ?? {} },
   );
+  if (status === 429) {
+    throw new CommandError(
+      rateLimitedMessage(retryAfterSeconds),
+      REVIEW_EXIT.rate_limited,
+      "rate_limited",
+      { retryAfterSeconds },
+    );
+  }
   if (status === 404) {
-    const err = (body as { error?: string } | null)?.error;
-    if (err === "stack_not_found") {
-      throw new CommandError(`Stack not found: ${stackId}`);
+    const rejection = body as { error?: unknown; message?: unknown } | null;
+    if (rejection?.error === "stack_not_found") {
+      throw new CommandError(`Stack not found: ${stackId}`, 1, "stack_not_found");
+    }
+    if (rejection?.error === "unit_not_found") {
+      throw new CommandError(
+        serverMessage(rejection.message) ?? `Review unit not found for stack: ${stackId}`,
+        1,
+        "unit_not_found",
+      );
     }
     throw new CommandError(
       "Stacks API is not available on this server yet. Deploy the API update or use the dashboard.",
@@ -1582,15 +1641,37 @@ async function stackMutation(
   if (status !== 200) {
     const surge = surgeRefusal(body);
     if (surge) throw surge;
-    const rejection = body as { error?: string; message?: unknown } | null;
-    if (method === "PATCH" && rejection?.error === "cyclone_not_connected") {
+    const rejection = body as { error?: unknown; message?: unknown } | null;
+    const errCode = typeof rejection?.error === "string" && rejection.error.trim() ? rejection.error.trim() : undefined;
+    const errMessage = serverMessage(rejection?.message);
+    if (method === "PATCH" && errCode === "cyclone_not_connected") {
+      throw new CommandError(errMessage ?? errCode, 1, "cyclone_not_connected");
+    }
+    if (status === 403) {
       throw new CommandError(
-        typeof rejection.message === "string" ? rejection.message : rejection.error,
+        errMessage ?? `${failLabel}: forbidden`,
         1,
-        "cyclone_not_connected",
+        "forbidden",
+        errCode && errCode !== "forbidden" ? { reason: errCode } : undefined,
       );
     }
-    throw new CommandError(`${failLabel} (HTTP ${status}): ${JSON.stringify(body)}`);
+    if (status === 409 || status === 422) {
+      if (errCode === "unit_terminal" || errCode === "members_remaining" || errCode === "ensure_land_pr_failed" || errCode === "head_changed" || errCode === "busy") {
+        throw new CommandError(errMessage ?? `${failLabel} (${errCode})`, 1, errCode);
+      }
+      if (errCode) {
+        throw new CommandError(errMessage ?? `${failLabel} (${errCode})`, 1, "stack_attention", { reason: errCode });
+      }
+    }
+    if (status === 500 && (errCode === "ensure_land_pr_failed" || errCode === "resume_seam_failed")) {
+      throw new CommandError(errMessage ?? `${failLabel} (${errCode})`, 1, errCode);
+    }
+    throw new CommandError(
+      `${failLabel} (HTTP ${status}): ${JSON.stringify(body)}`,
+      1,
+      undefined,
+      errCode ? { reason: errCode } : undefined,
+    );
   }
   return body;
 }
@@ -1614,6 +1695,64 @@ export async function setStackPolicy(
 /** Restack descendants (Bearer POST /api/v1/stacks/:id/restack). */
 export async function restackStack(stackId: string, cfg?: Config): Promise<unknown> {
   return stackMutation(stackId, "/restack", "POST", {}, "Failed to restack", cfg);
+}
+
+export type ResumeSeamResult = {
+  seamPrNumber?: number;
+  headSha?: string | null;
+  duplicate?: boolean;
+  [key: string]: unknown;
+};
+
+export async function resumeSeam(stackId: string, cfg?: Config): Promise<ResumeSeamResult> {
+  return (await stackMutation(
+    stackId,
+    "/resume-seam",
+    "POST",
+    {},
+    "Failed to resume seam review",
+    cfg,
+  )) as ResumeSeamResult;
+}
+
+export type EnsureLandPrResult = {
+  landPrNumber?: number;
+  prNumber?: number;
+  created?: boolean;
+  unitId?: string;
+  uNumber?: number;
+  [key: string]: unknown;
+};
+
+export async function ensureLandPr(stackId: string, cfg?: Config): Promise<EnsureLandPrResult> {
+  return (await stackMutation(
+    stackId,
+    "/ensure-land-pr",
+    "POST",
+    {},
+    "Failed to ensure land PR",
+    cfg,
+  )) as EnsureLandPrResult;
+}
+
+export type SyncStackResult = {
+  stack?: StackDto | null;
+  chain?: unknown;
+  deleted?: boolean;
+  repair?: unknown;
+  agentHeal?: unknown;
+  [key: string]: unknown;
+};
+
+export async function syncStack(stackId: string, cfg?: Config): Promise<SyncStackResult> {
+  return (await stackMutation(
+    stackId,
+    "/sync",
+    "POST",
+    {},
+    "Failed to sync stack",
+    cfg,
+  )) as SyncStackResult;
 }
 
 /** Land the bottom open layer (Bearer POST /api/v1/stacks/:id/land-next). */
@@ -1669,31 +1808,58 @@ async function queueMutation(
   opts: { githubUnreadableRefusal?: boolean } = {},
 ): Promise<unknown> {
   const resolved = cfg ?? (await loadConfig());
-  const { status, body } = await apiFetch(resolved, route, {
+  const { status, body, retryAfterSeconds } = await apiFetch(resolved, route, {
     method: "POST",
     json: {},
   });
+  if (status === 429) {
+    throw new CommandError(
+      rateLimitedMessage(retryAfterSeconds),
+      REVIEW_EXIT.rate_limited,
+      "rate_limited",
+      { retryAfterSeconds },
+    );
+  }
   if (status === 404) {
     const error = (body as { error?: unknown } | null)?.error;
     if (error === "stack_not_found") {
-      throw new CommandError("Stack not found");
+      throw new CommandError("Stack not found", 1, "stack_not_found");
     }
     if (error === "entry_not_found") {
-      throw new CommandError("Merge queue entry not found");
+      throw new CommandError("Merge queue entry not found", 1, "entry_not_found");
     }
     throw new CommandError(
       "Merge queue API is not available on this server yet. Deploy the API update or use the dashboard.",
     );
   }
-  if (status === 409) {
+  if (status === 403) {
     const refusal = body as { error?: unknown; message?: unknown } | null;
+    const errCode = typeof refusal?.error === "string" && refusal.error.trim() ? refusal.error.trim() : undefined;
+    throw new CommandError(
+      serverMessage(refusal?.message) ?? `${failLabel}: forbidden`,
+      1,
+      "forbidden",
+      errCode && errCode !== "forbidden" ? { reason: errCode } : undefined,
+    );
+  }
+  if (status === 409) {
+    const refusal = body as { error?: unknown; message?: unknown; entry?: { state?: unknown } } | null;
     if (
       (refusal?.error === "conflict_unchanged" ||
         refusal?.error === "ci_failed" ||
         refusal?.error === "vortex_not_green") &&
       typeof refusal.message === "string"
     ) {
-      throw new CommandError(refusal.message);
+      throw new CommandError(refusal.message, 1, refusal.error);
+    }
+    if (refusal?.error === "already_finished") {
+      const state = typeof refusal.entry?.state === "string" && refusal.entry.state.trim() ? refusal.entry.state.trim() : null;
+      throw new CommandError(
+        `${failLabel} (HTTP 409): ${serverMessage(refusal.message) ?? (state ? `already_finished (${state})` : "already_finished")}`,
+        1,
+        "already_finished",
+        state ? { reason: state } : undefined,
+      );
     }
   }
   if (status === 503) {
@@ -1768,7 +1934,7 @@ export type PrFindingDismissInput = {
   repo: string;
   prNumber: number;
   headSha: string;
-  reviewId: number;
+  reviewId?: number;
   findingIds?: string[];
   scope?: "findings" | "review";
   reason?: string;
@@ -1840,7 +2006,7 @@ export async function dismissPrFindings(
     repo: input.repo.trim(),
     pr_number: input.prNumber,
     head_sha: input.headSha.trim(),
-    review_id: input.reviewId,
+    ...(input.reviewId !== undefined ? { review_id: input.reviewId } : {}),
     ...(input.scope ? { scope: input.scope } : {}),
     ...(input.findingIds && input.findingIds.length > 0 ? { finding_ids: input.findingIds } : {}),
     ...(input.reason !== undefined ? { reason: input.reason } : {}),

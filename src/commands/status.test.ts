@@ -16,9 +16,11 @@ const completedRow: ReviewJobRow = {
   summary: "nits",
   thread_slug: "local/feat",
   thread_job_number: 2,
-  router_mode: "standard",
-  specialists_requested: ["security"],
+  router_mode: null,
+  specialists_requested: [],
   specialists_run: ["security", "tests"],
+  swarm_mode: "normal",
+  swarm_models: ["claude-haiku-5-5", "gpt-6-luna"],
   credits: { standard: 1 },
   findings: { inline: [], off_diff: [], specialists_run: ["security", "tests"] },
 };
@@ -116,7 +118,7 @@ test("cmdStatus --json prints the same envelope as review --json", async () => {
   assert.deepEqual(envelope.thread, { slug: "local/feat", job_number: 2 });
 });
 
-test("cmdStatus pretty prints requested vs run specialists and credits", async () => {
+test("cmdStatus pretty prints the swarm, run specialists and credits", async () => {
   withApiKey();
   mockStatusFetch([{ status: 200, body: completedRow }]);
   const captured = await captureStatusOutput(() =>
@@ -125,10 +127,20 @@ test("cmdStatus pretty prints requested vs run specialists and credits", async (
   assert.equal(captured.error, null);
   const text = captured.stdout.join("\n");
   assert.match(text, /Status:\s+completed/);
-  assert.match(text, /Requested:\s+security/);
-  assert.match(text, /Run:\s+security, tests/);
+  assert.match(text, /Swarm:\s+normal \(claude-haiku-5-5, gpt-6-luna\)/);
+  assert.match(text, /Specialists: security, tests/);
+  assert.doesNotMatch(text, /Router|Requested/);
   assert.match(text, /Credits:\s+1 standard/);
   assert.doesNotMatch(text, /mergestorm\.review_job\/v1/);
+});
+
+test("cmdStatus pretty prints nothing about swarm when the job had none", async () => {
+  withApiKey();
+  mockStatusFetch([{ status: 200, body: { ...completedRow, swarm_mode: null, swarm_models: [], specialists_run: [], findings: { inline: [], off_diff: [] } } }]);
+  const captured = await captureStatusOutput(() => cmdStatus(["job_done", "--pretty"]));
+  assert.equal(captured.error, null);
+  const text = captured.stdout.join("\n");
+  assert.doesNotMatch(text, /Swarm|Specialists/);
 });
 
 test("cmdStatus sanitizes pretty summaries but preserves raw JSON output", async () => {

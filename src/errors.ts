@@ -47,7 +47,21 @@ export type CommandErrorCode =
   | "memory_unavailable"
   | "web_unavailable"
   | "issue_not_approved"
-  | "issue_review_unavailable";
+  | "issue_review_unavailable"
+  | "stack_not_found"
+  | "unit_not_found"
+  | "unit_terminal"
+  | "members_remaining"
+  | "entry_not_found"
+  | "already_finished"
+  | "forbidden"
+  | "conflict_unchanged"
+  | "ci_failed"
+  | "vortex_not_green"
+  | "ensure_land_pr_failed"
+  | "resume_seam_failed"
+  | "stack_closed"
+  | "agents_busy";
 
 /** Stable one-shot exit codes for machine callers of `mergestorm review`. */
 export const REVIEW_EXIT = {
@@ -64,6 +78,7 @@ export const REVIEW_EXIT = {
 export type CommandErrorExtras = {
   retryAfterSeconds?: number;
   reason?: string;
+  alreadyPrinted?: boolean;
 };
 
 /** Thrown by command handlers; one-shot mode maps `exitCode` onto process.exitCode. */
@@ -72,6 +87,7 @@ export class CommandError extends Error {
   readonly code?: CommandErrorCode;
   readonly retryAfterSeconds?: number;
   readonly reason?: string;
+  readonly alreadyPrinted?: boolean;
 
   constructor(
     message: string,
@@ -88,6 +104,9 @@ export class CommandError extends Error {
     }
     if (extras?.reason !== undefined) {
       this.reason = extras.reason;
+    }
+    if (extras?.alreadyPrinted) {
+      this.alreadyPrinted = true;
     }
   }
 }

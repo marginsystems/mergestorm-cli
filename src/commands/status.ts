@@ -12,6 +12,7 @@ import { ansi } from "../ui/ansi.js";
 import { renderFindings, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
 import {
+  swarmLabel,
   toReviewJobEnvelope,
   type ReviewEnvelopeFallbacks,
   type ReviewJobRow,
@@ -98,12 +99,10 @@ function printPretty(row: ReviewJobRow): void {
   const envelope = toReviewJobEnvelope(row);
   console.log(`Status:  ${envelope.status}`);
   if (envelope.verdict) console.log(`Verdict: ${ansi.bold(envelope.verdict)}`);
-  if (envelope.router_mode) console.log(`Router:  ${envelope.router_mode}`);
-  if (envelope.specialists_requested.length > 0) {
-    console.log(`Requested: ${envelope.specialists_requested.join(", ")}`);
-  }
+  const swarm = swarmLabel(envelope);
+  if (swarm) console.log(`Swarm:   ${swarm}`);
   if (envelope.specialists_run.length > 0) {
-    console.log(`Run:       ${envelope.specialists_run.join(", ")}`);
+    console.log(`Specialists: ${envelope.specialists_run.join(", ")}`);
   }
   if (envelope.credits) {
     console.log(`Credits:   ${envelope.credits.standard} standard`);

@@ -10,6 +10,7 @@ export const BEARER_SETTINGS = [
   { key: "vortex_auto_overflow_enabled", flag: "--vortex-auto-overflow", label: "Vortex auto overflow" },
   { key: "vortex_skip_all_clear_comments", flag: "--vortex-skip-all-clear", label: "Vortex skip All-clear comments" },
   { key: "vortex_seam_specialist_enabled", flag: "--vortex-seam", label: "Vortex seam specialist" },
+  { key: "vortex_governance_specialist_enabled", flag: "--vortex-governance", label: "Vortex governance specialist" },
   { key: "issue_review_enabled", flag: "--issue-review", label: "Vortex issue reviews" },
   { key: "issue_auto_review_enabled", flag: "--issue-auto-review", label: "Vortex issue auto review" },
   { key: "auto_land_default", flag: "--auto-land", label: "Auto land (new stacks)" },

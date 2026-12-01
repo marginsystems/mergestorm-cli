@@ -113,6 +113,7 @@ describe("pr", { concurrency: false }, () => {
       prNumber: 12,
       format: "json",
       wait: false,
+      start: false,
       afterSha: undefined,
       pass: undefined,
       afterPass: undefined,
@@ -271,7 +272,7 @@ describe("pr", { concurrency: false }, () => {
     assert.equal(captured.error.exitCode, REVIEW_EXIT.timeout);
     assert.equal(captured.error.code, "review_timeout");
     assert.match(captured.error.message, /No Vortex review exists for acme\/widgets#12 at abc123def456 yet\./);
-    assert.match(captured.error.message, /comment "@mergestorm-vortex review" on the PR to run it, or review the branch locally with mg review/);
+    assert.match(captured.error.message, /start it with mergestorm pr acme\/widgets#12 --start --head abc123def456 \(the MCP tool review_start_pr is the same start\), or review the branch locally with mg review/);
   });
 
   test("wait timeout after an in-progress review was seen keeps the plain timeout message", async () => {
@@ -472,4 +473,113 @@ test("PR wait uses one held GET per slice and freezes SHA/pass selectors", async
   }), PrReviewPollTimeoutError);
   assert.equal(urls.length, 2);
   assert.ok(urls.every((url) => url.searchParams.get("after_sha") === "abc1234" && url.searchParams.get("after_pass") === "2"));
+});
+
+type StartRequest = { url: string; method: string; body: Record<string, unknown> };
+
+function mockStartFetch(response: MockResponse): { requests: StartRequest[] } {
+  originalFetch = globalThis.fetch;
+  const requests: StartRequest[] = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push({ url: String(input), method: String(init?.method ?? "GET"), body: JSON.parse(String(init?.body ?? "{}")) });
+    return new Response(JSON.stringify(response.body), {
+      status: response.status,
+      headers: { "Content-Type": "application/json", ...response.headers },
+    });
+  };
+  return { requests };
+}
+
+async function withChatId<T>(chatId: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const original = process.env.MERGESTORM_CHAT_ID;
+  if (chatId === undefined) delete process.env.MERGESTORM_CHAT_ID;
+  else process.env.MERGESTORM_CHAT_ID = chatId;
+  try {
+    return await fn();
+  } finally {
+    if (original === undefined) delete process.env.MERGESTORM_CHAT_ID;
+    else process.env.MERGESTORM_CHAT_ID = original;
+  }
+}
+
+describe("pr --start", { concurrency: false }, () => {
+  test("parses --start and --head and refuses them with the read flags", () => {
+    const parsed = parsePrArgs(["acme/widgets#12", "--start"]);
+    assert.equal(parsed.start, true);
+    assert.equal(parsed.head, undefined);
+    assert.equal(parsePrArgs(["acme/widgets#12", "--start", "--head", "ABC1234"]).head, "abc1234");
+    assert.equal(parsePrArgs(["acme/widgets#12", "--start", "--head=abc1234def"]).head, "abc1234def");
+    for (const extra of [["--wait"], ["--timeout", "5"], ["--wait", "--after-sha", "abc1234"]]) {
+      assert.throws(() => parsePrArgs(["acme/widgets#12", "--start", ...extra]), /--start starts a review and reads nothing/);
+    }
+    assert.throws(() => parsePrArgs(["acme/widgets#12", "--head", "abc1234"]), /--head requires --start/);
+    assert.throws(() => parsePrArgs(["acme/widgets#12", "--start", "--head", "abc12"]), /--head must be at least 7 characters/);
+    assert.throws(() => parsePrArgs(["acme/widgets#12", "--start", "--head", "xyz1234"]), /--head must contain only hexadecimal characters/);
+  });
+
+  test("sends the review_start_pr request with the chat id and prints the API's answer", async () => {
+    withApiKey();
+    const chatId = "0f4c2a8e-1b2d-4c3e-9f00-aa11bb22cc33";
+    const mock = mockStartFetch({
+      status: 202,
+      body: { started: true, head_sha: "abc1234def", message: "Vortex review started on acme/widgets#12 at abc1234. Findings post on the pull request." },
+    });
+    const captured = await withChatId(chatId, () => captureOutput(() => cmdPr(["acme/widgets#12", "--start", "--head", "abc1234"])));
+    assert.equal(captured.error, null);
+    assert.deepEqual(mock.requests, [{
+      url: "https://api.example.test/api/v1/agents/vortex/review",
+      method: "POST",
+      body: { owner: "acme", repo: "widgets", pr_number: 12, head_sha: "abc1234", chat_id: chatId },
+    }]);
+    assert.deepEqual(JSON.parse(captured.stdout[0]!), {
+      status: 202,
+      started: true,
+      head_sha: "abc1234def",
+      message: "Vortex review started on acme/widgets#12 at abc1234. Findings post on the pull request.",
+    });
+  });
+
+  test("an already running review is a success and pretty output prints the message", async () => {
+    withApiKey();
+    const mock = mockStartFetch({ status: 200, body: { started: false, already_running: true, reason: "in_flight", message: "Vortex is already reviewing acme/widgets#12." } });
+    const captured = await withChatId(undefined, () => captureOutput(() => cmdPr(["acme/widgets#12", "--start", "--pretty"])));
+    assert.equal(captured.error, null);
+    assert.deepEqual(mock.requests[0]!.body, { owner: "acme", repo: "widgets", pr_number: 12 });
+    assert.deepEqual(captured.stdout, ["Vortex is already reviewing acme/widgets#12."]);
+  });
+
+  for (const [label, response, exitCode, code, message] of [
+    ["a refusal", { status: 409, body: { error: "not_started", reason: "repo_disabled", message: "Vortex did not start a review of acme/widgets#12 (repo disabled)." } },
+      REVIEW_EXIT.failed, "review_failed", "Vortex did not start a review of acme/widgets#12 (repo disabled)."],
+    ["an unavailable Vortex", { status: 503, body: { error: "vortex_unavailable", message: "Vortex is unavailable right now. Nothing was started; try again shortly." } },
+      REVIEW_EXIT.failed, "review_failed", "Vortex is unavailable right now. Nothing was started; try again shortly."],
+    ["a 200 that started nothing", { status: 200, body: { started: false } },
+      REVIEW_EXIT.failed, "review_failed", "Mergestorm answered 200 and did not say whether a review started."],
+    ["an account out of credits", { status: 402, body: { error: "out_of_credits", message: "The account is out of credits." } },
+      REVIEW_EXIT.quota, "review_quota", "The account is out of credits."],
+    ["a server without the route", { status: 404, body: {} },
+      REVIEW_EXIT.failed, "review_failed", "This Mergestorm server cannot start a PR review yet."],
+  ] as const) {
+    test(`${label} prints the API's answer and exits with its message`, async () => {
+      withApiKey();
+      mockStartFetch(response);
+      const captured = await withChatId(undefined, () => captureOutput(() => cmdPr(["acme/widgets#12", "--start"])));
+      assert.ok(captured.error instanceof CommandError);
+      assert.equal(captured.error.exitCode, exitCode);
+      assert.equal(captured.error.code, code);
+      assert.equal(captured.error.message, message);
+      assert.deepEqual(JSON.parse(captured.stdout[0]!), { status: response.status, ...response.body });
+    });
+  }
+
+  test("a rate limit exits rate_limited with the retry time", async () => {
+    withApiKey();
+    mockStartFetch({ status: 429, body: { error: "rate_limited" }, headers: { "retry-after": "30" } });
+    const captured = await withChatId(undefined, () => captureOutput(() => cmdPr(["acme/widgets#12", "--start", "--pretty"])));
+    assert.ok(captured.error instanceof CommandError);
+    assert.equal(captured.error.exitCode, REVIEW_EXIT.rate_limited);
+    assert.equal(captured.error.code, "rate_limited");
+    assert.equal(captured.error.retryAfterSeconds, 30);
+    assert.deepEqual(captured.stdout, []);
+  });
 });
