@@ -1,4 +1,5 @@
 import { apiBase, loadConfig, resolveApiKey, resolveChatId, type Config } from "./config.js";
+import { cliVersion } from "./version.js";
 import {
   BEARER_SETTINGS_KEYS as SETTINGS_WRITABLE_KEYS,
 } from "./automation-catalog.js";
@@ -128,6 +129,22 @@ function rethrowFetchAbort(err: unknown, timeoutMs: number): never {
   throw err;
 }
 
+export const MERGESTORM_CLIENT_HEADER = "x-mergestorm-client";
+
+let defaultClientHeader: string | null = null;
+
+export function setDefaultClientHeader(value: string | null): void {
+  const trimmed = value?.trim() ?? "";
+  defaultClientHeader = trimmed ? trimmed : null;
+}
+
+export function resolveClientHeader(cfg: Config): string {
+  const fromConfig = cfg.client?.trim();
+  if (fromConfig) return fromConfig;
+  if (defaultClientHeader) return defaultClientHeader;
+  return `mergestorm-cli/${cliVersion()}`;
+}
+
 export async function apiFetch(
   cfg: Config,
   route: string,
@@ -143,11 +160,18 @@ export async function apiFetch(
   }
   const { json, timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: userSignal, ...rest } = init;
   const chatId = resolveChatId(cfg);
+  const normalizedExtra = new Headers(rest.headers);
+  const hasExplicitClient = normalizedExtra.has(MERGESTORM_CLIENT_HEADER);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key}`,
     ...(chatId ? { "x-mergestorm-chat-id": chatId } : {}),
-    ...(rest.headers as Record<string, string> | undefined),
+    ...(!hasExplicitClient ? { [MERGESTORM_CLIENT_HEADER]: resolveClientHeader(cfg) } : {}),
   };
+  for (const [headerName, headerValue] of normalizedExtra.entries()) {
+    if (headerName === "authorization") headers.Authorization = headerValue;
+    else if (headerName === "content-type") headers["Content-Type"] = headerValue;
+    else headers[headerName] = headerValue;
+  }
   let body = rest.body;
   if (json !== undefined) {
     headers["Content-Type"] = "application/json";

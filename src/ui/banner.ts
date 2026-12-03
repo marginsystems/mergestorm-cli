@@ -264,6 +264,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.74": [
     "Watch: acknowledged CI alerts stay quiet",
   ],
+  "0.3.75": [
+    "CLI/MCP client headers; quiet queue wait",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

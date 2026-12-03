@@ -1,6 +1,6 @@
 {
   "name": "mergestorm",
-  "version": "0.3.74",
+  "version": "0.3.75",
   "description": "Mergestorm CLI (mg) — the software factory for your AI agents, from the terminal: local reviews, stacked PRs, Auto land and the merge queue. MIT; build from source: https://github.com/marginsystems/mergestorm-cli",
   "license": "MIT",
   "type": "module",

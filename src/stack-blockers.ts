@@ -975,6 +975,7 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
 }
 
 const MERGE_QUEUE_STALL_ATTENTION_MS = 45 * 60_000;
+const MERGE_QUEUE_CI_OBSERVATION_FRESH_MS = 15 * 60_000;
 const MERGE_QUEUE_STALLED_PREFIX = "Merge queue stuck: ";
 const LIVE_QUEUE_STATES: readonly string[] = ["queued", "running", "waiting"];
 
@@ -992,13 +993,19 @@ export type MergeQueueWait = {
   notPickedUp?: boolean;
   since: string | null;
   waitReason: string | null;
-  aheadStackId: string | null;
-  aheadOther: boolean;
   idleSince?: string | null;
 };
 
 function minutesOf(ms: number | null): number {
   return ms == null ? 0 : Math.floor(ms / 60_000);
+}
+
+export function queueAwaitsLiveCi(entry: MergeQueueEntryDto, nowMs: number): boolean {
+  const ci = entry.batch?.ci ?? entry.ci;
+  if (!ci) return false;
+  const observedMs = waitedMs(ci.observedAt, nowMs);
+  return observedMs != null && observedMs <= MERGE_QUEUE_CI_OBSERVATION_FRESH_MS &&
+    ci.checks.some((check) => check.state === "running" || check.state === "queued");
 }
 
 export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: number): MergeQueueWait | null {
@@ -1024,7 +1031,7 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
         text: `Queued ${queuedFor}m in the merge queue, ${turn}${moved}${reason ? ` (last note: ${reason})` : ""}`,
         stalled: idleMs != null && idleMs >= MERGE_QUEUE_STALL_ATTENTION_MS,
         notPickedUp: true,
-        since: entry.enqueuedAt, waitReason: reason, aheadStackId: null, aheadOther: false,
+        since: entry.enqueuedAt, waitReason: reason,
         idleSince: moved ? progressAt : null,
       };
     }
@@ -1034,8 +1041,8 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
     const aheadFor = aheadMs == null ? "an unknown duration" : `${minutesOf(aheadMs)}m`;
     return {
       text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}`,
-      stalled: aheadMs != null && aheadMs >= MERGE_QUEUE_STALL_ATTENTION_MS,
-      since: ahead.claimedAt, waitReason: aheadReason, aheadStackId: ahead.stackId, aheadOther: !ahead.stackId,
+      stalled: false,
+      since: ahead.claimedAt, waitReason: aheadReason,
     };
   }
   const since = entry.claimedAt ?? null;
@@ -1043,18 +1050,12 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
   const liveFor = liveMs == null ? "an unknown duration" : `${minutesOf(liveMs)}m`;
   return {
     text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}: ${reason ?? "no reason recorded"}`,
-    stalled: liveMs != null && liveMs >= MERGE_QUEUE_STALL_ATTENTION_MS,
-    since, waitReason: reason, aheadStackId: null, aheadOther: false,
+    stalled: liveMs != null && liveMs >= MERGE_QUEUE_STALL_ATTENTION_MS && !queueAwaitsLiveCi(entry, nowMs),
+    since, waitReason: reason,
   };
 }
 
 function queueStalledSteps(stack: StackDto, layer: StackLayerDto, wait: MergeQueueWait): string {
-  if (wait.aheadStackId || wait.aheadOther) {
-    const ahead = wait.aheadStackId
-      ? `Run mg stack status ${wait.aheadStackId} and fix what it names there; this stack moves once that entry lands or bounces.`
-      : "That entry belongs to another Mergestorm user, so you cannot fix it from here.";
-    return `#${layer.prNumber} is waiting in the merge queue behind another entry in ${stack.owner}/${stack.repo} that has made no progress since ${wait.since ?? "it was claimed"}. Nothing on ${layer.branch} needs a change. ${ahead} If it stays stuck, tell the human: the queue for this repo is held by that entry.`;
-  }
   if (wait.notPickedUp) {
     return `#${layer.prNumber} has been queued in the merge queue for ${stack.owner}/${stack.repo} since ${wait.since ?? "it was enqueued"} and nothing is working on it or on an entry ahead of it${wait.idleSince ? `: the queue last claimed or finished an entry at ${wait.idleSince}` : ""}${wait.waitReason ? `; its last note is: ${wait.waitReason}` : ""}. Nothing on ${layer.branch} needs a change: do not patch or push for this. If the note says the base branch keeps moving, the queue is waiting for a quiet moment on it and continues by itself once pushes to that branch pause. Otherwise tell the human: the merge queue is not picking this entry up; they can take the stack out of the queue and enqueue it again (mg queue rm ${stack.id}, then mg queue add ${stack.id}). Do not retarget the PR base.`;
   }

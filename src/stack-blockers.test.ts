@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AutoLandOffReason, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
+import type { AutoLandOffReason, MergeQueueBatchCiCheckState, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
 import {
   AUTO_LAND_VORTEX_THROTTLED_BLOCKER,
   CI_DID_NOT_FINISH_BLOCKER,
@@ -16,6 +16,7 @@ import {
   encodeCiFailureSeen,
   ciPendingReminderSeen,
   mergeQueueWait,
+  queueAwaitsLiveCi,
   stackBlockers,
   stackBlockersSummary,
   type StackBlockerReason,
@@ -1055,6 +1056,48 @@ test("a merge queue entry is a named wait until it stalls, then attention with a
         aheadInRepo: { stackId: null, state: "running", claimedAt: minutesBefore(3), waitReason: null } })],
       check: (result) => assert.equal(result.queueWait?.text, "Queued 5m behind another user's stack, which has been running in the merge queue for 3m") },
   ]);
+});
+
+test("a merge queue batch whose CI the queue still watches is a wait past 45 minutes, and a stall once it stops watching", () => {
+  const ci = (observedMinutes: number, ...states: MergeQueueBatchCiCheckState[]) => ({
+    sha: NEXT, observedAt: minutesBefore(observedMinutes),
+    checks: states.map((state, index) => ({ name: `check-${index}`, state, startedAt: minutesBefore(40), completedAt: null })),
+  });
+  const running = (extra: Partial<MergeQueueEntryDto>) =>
+    bounce({ state: "running", bounceDetail: null, finishedAt: null, claimedAt: minutesBefore(46), ...extra });
+  const inBatch = (batchCi: ReturnType<typeof ci>) =>
+    running({ batch: { id: "batch", position: 1, size: 6, state: "verifying", landedCount: 0, ci: batchCi } });
+  assertBlockerRows([
+    { label: "batch CI running, observed 1m ago", stack: stack(), now: QUEUE_NOW, entries: [inBatch(ci(1, "passed", "running"))], blocker: null,
+      check: (result) => assert.equal(result.queueWait?.text, "Merge queue running for 46m: no reason recorded") },
+    { label: "batch CI waiting for a runner", stack: stack(), now: QUEUE_NOW, entries: [inBatch(ci(2, "queued"))], blocker: null },
+    { label: "entry CI running", stack: stack(), now: QUEUE_NOW, entries: [running({ state: "waiting", ci: ci(3, "running") })], blocker: null },
+    { label: "batch CI last observed 16m ago", stack: stack(), now: QUEUE_NOW, entries: [inBatch(ci(16, "running"))],
+      blocker: "Merge queue stuck: Merge queue running for 46m: no reason recorded", repair: "queue_stalled" },
+    { label: "every batch check finished and the batch still held", stack: stack(), now: QUEUE_NOW,
+      entries: [inBatch(ci(1, "passed", "skipped"))],
+      blocker: "Merge queue stuck: Merge queue running for 46m: no reason recorded", repair: "queue_stalled" },
+  ]);
+  assert.equal(queueAwaitsLiveCi(inBatch(ci(15, "running")), QUEUE_NOW), true);
+  assert.equal(queueAwaitsLiveCi(running({}), QUEUE_NOW), false);
+});
+
+test("a queued entry behind another stack's live entry is a named wait however long that entry has been live", () => {
+  for (const aheadInRepo of [
+    { stackId: "other-stack", state: "running" as const, claimedAt: minutesBefore(45), waitReason: null },
+    { stackId: null, state: "waiting" as const, claimedAt: minutesBefore(120), waitReason: null },
+  ]) {
+    const queued = bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(1), aheadInRepo });
+    const wait = mergeQueueWait([queued], QUEUE_NOW);
+    assert.equal(wait?.stalled, false);
+    const result = stackBlockers(stack(), [queued], {}, QUEUE_NOW);
+    assert.equal(result.attention, null);
+    assert.equal(result.repair, null);
+    assert.equal(result.queueWait?.text, wait?.text);
+  }
+  assert.equal(mergeQueueWait([bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(1),
+    aheadInRepo: { stackId: "eb5aa0c4", state: "running", claimedAt: minutesBefore(45), waitReason: null } })], QUEUE_NOW)?.text,
+  "Queued 1m behind stack eb5aa0c4, which has been running in the merge queue for 45m");
 });
 
 test("pending CI is attention only when Cyclone proved the runs cancelled and left it for a person", () => {

@@ -1481,7 +1481,7 @@ test("a queued entry waiting its turn in a queue that keeps moving is a wait, no
   assert.match(idle.repair?.steps ?? "", new RegExp(`the queue last claimed or finished an entry at ${minutesBefore(46)}`));
 });
 
-test("a queued entry names the stack ahead of it and wakes the watch once that entry stalls", async () => {
+test("a queued entry names the stack ahead of it and keeps waiting while that entry is live", async () => {
   const queued = (claimedMinutes: number) => bounce({ state: "queued", bounceDetail: null, finishedAt: null, position: 1,
     enqueuedAt: minutesBefore(55), aheadInRepo: { stackId: "other-stack", state: "waiting", claimedAt: minutesBefore(claimedMinutes),
       waitReason: "CI pending on def5678" } });
@@ -1492,11 +1492,13 @@ test("a queued entry names the stack ahead of it and wakes the watch once that e
 
   const h = harness(stack(), [queued(46)]);
   h.options.now = () => QUEUE_NOW;
+  h.options.timeoutMs = 0;
   const result = await pollStackWatch(cfg, "stack", h.options);
-  assert.equal(result.status, "attention");
-  assert.match(result.blocker ?? "", /^Merge queue stuck: Queued 55m behind stack other-stack/);
-  assert.equal(result.repair?.kind, "queue_stalled");
-  assert.match(result.repair?.steps ?? "", /mg stack status other-stack/);
+  assert.equal(result.status, "in_progress");
+  assert.equal(result.blocker, null);
+  assert.equal(result.repair, null);
+  assert.equal(result.queueWait?.text,
+    "Queued 55m behind stack other-stack, which has been waiting in the merge queue for 46m: CI pending on def5678");
 });
 
 for (const [skipReason, blocker, step] of [

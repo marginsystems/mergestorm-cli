@@ -14,6 +14,7 @@ export type Config = {
   apiBase?: string;
   ignoreEnv?: boolean;
   account?: string;
+  client?: string;
 };
 
 export type StoredAccount = {

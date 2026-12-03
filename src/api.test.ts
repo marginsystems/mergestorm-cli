@@ -5,6 +5,9 @@ import {
   LandedQueueReadError,
   readLandedQueueEntry,
   apiFetch,
+  MERGESTORM_CLIENT_HEADER,
+  resolveClientHeader,
+  setDefaultClientHeader,
   dismissThreadsLine,
   cancelMergeQueueEntry,
   enqueueStack,
@@ -35,6 +38,7 @@ import {
 } from "./api.js";
 import type { Config } from "./config.js";
 import { CommandError } from "./errors.js";
+import { cliVersion } from "./version.js";
 
 const cfg: Config = {
   apiKey: "msk_live_test_revoked_key",
@@ -44,6 +48,7 @@ const cfg: Config = {
 let originalFetch: typeof globalThis.fetch | undefined;
 
 afterEach(() => {
+  setDefaultClientHeader(null);
   if (originalFetch) {
     globalThis.fetch = originalFetch;
     originalFetch = undefined;
@@ -1251,4 +1256,34 @@ test("resumeSeam, ensureLandPr, and syncStack post to stack control routes and p
     assert.equal(err.reason, "landed");
     return true;
   });
+});
+
+test("apiFetch sends x-mergestorm-client with default CLI, module default, cfg.client, and explicit header precedence", async () => {
+  const seenHeaders: Array<Record<string, string>> = [];
+  originalFetch ??= globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    seenHeaders.push((init?.headers ?? {}) as Record<string, string>);
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  assert.equal(resolveClientHeader(cfg), `mergestorm-cli/${cliVersion()}`);
+  await apiFetch(cfg, "/api/v1/me");
+  assert.equal(seenHeaders.at(-1)?.[MERGESTORM_CLIENT_HEADER], `mergestorm-cli/${cliVersion()}`);
+
+  setDefaultClientHeader("mergestorm-mcp/0.2.39");
+  assert.equal(resolveClientHeader(cfg), "mergestorm-mcp/0.2.39");
+  await apiFetch(cfg, "/api/v1/me");
+  assert.equal(seenHeaders.at(-1)?.[MERGESTORM_CLIENT_HEADER], "mergestorm-mcp/0.2.39");
+
+  await apiFetch({ ...cfg, client: "mergestorm-mcp-hosted/0.2.39" }, "/api/v1/me");
+  assert.equal(seenHeaders.at(-1)?.[MERGESTORM_CLIENT_HEADER], "mergestorm-mcp-hosted/0.2.39");
+
+  await apiFetch({ ...cfg, client: "mergestorm-mcp-hosted/0.2.39" }, "/api/v1/me", {
+    headers: { "X-Mergestorm-Client": "mergestorm-cli/9.9.9" },
+  });
+  assert.equal(seenHeaders.at(-1)?.[MERGESTORM_CLIENT_HEADER], "mergestorm-cli/9.9.9");
+  assert.equal(seenHeaders.at(-1)?.["X-Mergestorm-Client"], undefined);
+
+  setDefaultClientHeader(null);
+  assert.equal(resolveClientHeader(cfg), `mergestorm-cli/${cliVersion()}`);
 });

@@ -32,6 +32,7 @@ export {
 export {
   API_TIMEOUT_PREFIX,
   DEFAULT_API_TIMEOUT_MS,
+  MERGESTORM_CLIENT_HEADER,
   SETTINGS_WRITABLE_KEYS,
   adoptStack,
   accountLabel,
@@ -45,6 +46,8 @@ export {
   ensureUpperPark,
   getEnrichedStack,
   getIssueReview,
+  resolveClientHeader,
+  setDefaultClientHeader,
   ISSUE_REVIEW_DEFAULT_TIMEOUT_MS,
   ISSUE_REVIEW_POLL_INTERVAL_MS,
   ISSUE_REVIEW_STATES,
