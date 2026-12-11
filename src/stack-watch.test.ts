@@ -1797,6 +1797,28 @@ test("#8171: a restart with the printed --ci-pending-seen stays quiet while the 
   assert.equal(quiet.cursor.ciPendingSeenAt, shown);
 });
 
+test("#8884: a restart with the printed --queue-stalled-seen keeps watching the same stall instead of exiting at once", async () => {
+  const held = [bounce({ state: "running", bounceDetail: null, finishedAt: null, claimedAt: minutesBefore(50) })];
+  const h = harness(stack(), held);
+  h.options.now = () => QUEUE_NOW;
+  const first = await pollStackWatch(cfg, "stack", h.options);
+  assert.equal(first.status, "attention");
+  assert.equal(first.repair?.kind, "queue_stalled");
+  const shown = new Date(QUEUE_NOW).toISOString();
+  assert.equal(first.cursor.queueStalledSeenAt, shown);
+  assert.equal(first.watch.next?.args.queue_stalled_seen, shown);
+  assert.match(first.watch.next?.background ?? "", new RegExp(`--queue-stalled-seen ${shown}$`));
+
+  const restart = harness(stack(), held);
+  restart.options.now = () => QUEUE_NOW + 60_000;
+  restart.options.timeoutMs = 0;
+  const quiet = await pollStackWatch(cfg, "stack", { ...restart.options, cursor: first.cursor });
+  assert.equal(quiet.status, "in_progress");
+  assert.equal(quiet.blocker, null);
+  assert.match(quiet.queueWait?.text ?? "", /^Merge queue running for 51m/);
+  assert.equal(quiet.cursor.queueStalledSeenAt, shown);
+});
+
 test("a rate limit after the first snapshot says the poll read the stack", async () => {
   const h = harness();
   let queueReads = 0;

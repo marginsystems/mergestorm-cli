@@ -75,11 +75,11 @@ test("parseReviewArgs --help is usage, not unknown flag, and names the 1 MB cap"
   assert.throws(() => parseReviewArgs(["-h"]), /1 MB \/ 1_000_000/);
 });
 
-test("parseReviewArgs reads --swarm and rejects unknown modes", () => {
-  assert.deepEqual(parseReviewArgs(["main", "--swarm", "normal"]), {
+test("parseReviewArgs reads --swarm on|off, runs the older normal and max as on, and rejects unknown modes", () => {
+  assert.deepEqual(parseReviewArgs(["main", "--swarm", "on"]), {
     base: "main",
     head: undefined,
-    swarm: "normal",
+    swarm: "max",
     retiredFleetFlags: false,
     format: "pretty",
     wait: true,
@@ -87,12 +87,13 @@ test("parseReviewArgs reads --swarm and rejects unknown modes", () => {
     ...CONTEXT_DEFAULTS,
   });
   assert.equal(parseReviewArgs(["--swarm=max"]).swarm, "max");
+  assert.equal(parseReviewArgs(["--swarm", "normal"]).swarm, "max");
   assert.equal(parseReviewArgs(["--swarm", "off"]).swarm, "off");
   assert.equal(parseReviewArgs([]).swarm, undefined);
   assert.throws(
     () => parseReviewArgs(["--swarm", "turbo"]),
     (err: unknown) =>
-      err instanceof CommandError && err.exitCode === REVIEW_EXIT.usage && /--swarm must be off, normal or max/.test(err.message),
+      err instanceof CommandError && err.exitCode === REVIEW_EXIT.usage && /--swarm must be on or off/.test(err.message),
   );
   assert.throws(() => parseReviewArgs(["--swarm"]), /--swarm requires a value/);
   assert.throws(() => parseReviewArgs(["--swarm", "--json"]), /--swarm requires a value/);
@@ -928,20 +929,20 @@ test("cmdReview sends swarm, never router or specialists, and warns once about t
   await runReviewInRepo(f, async () => {
     const mock = mockReviewFetch([{ status: 202, body: { job_id: "job_swarm", status: "queued" } }]);
     const captured = await captureReviewOutput(() =>
-      cmdReview(["main", "--json", "--no-wait", "--swarm", "normal", "--router", "max", "--specialists", "security"]),
+      cmdReview(["main", "--json", "--no-wait", "--swarm", "on", "--router", "max", "--specialists", "security"]),
     );
     assert.equal(captured.error, null);
     assert.equal(mock.calls(), 1);
     const payload = mock.posts()[0] as Record<string, unknown>;
-    assert.equal(payload.swarm, "normal");
+    assert.equal(payload.swarm, "max");
     assert.equal("router_mode" in payload, false);
     assert.equal("specialists" in payload, false);
     const notices = captured.stderr.filter((line) => line.includes("--router and --specialists are no longer used"));
     assert.deepEqual(notices, [
-      "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm off|normal|max).",
+      "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm on|off).",
     ]);
     const envelope = JSON.parse(captured.stdout[0]!);
-    assert.equal(envelope.swarm_mode, "normal");
+    assert.equal(envelope.swarm_mode, "max");
     assert.deepEqual(envelope.swarm_models, []);
   });
 });

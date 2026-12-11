@@ -1,5 +1,6 @@
 import { DEFAULT_API, splitAccountFlag, withAccount } from "../config.js";
 import { CommandError } from "../errors.js";
+import { MEMORY_WRITE_KINDS } from "../memory-api.js";
 import type { CommandSpec } from "../ui/prompt.js";
 import { cmdAccount } from "./account.js";
 import { cmdBranches, cmdChain } from "./branches.js";
@@ -87,7 +88,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     usage: [
       "mergestorm review [base] [head] Review git diff base...head",
       "  [--json] [--wait|--no-wait] [--timeout seconds]",
-      "  [--swarm off|normal|max]",
+      "  [--swarm on|off]",
       "  [--context text] [--context-file path] [--thread slug]",
       "  [--idempotency-key k] [--webhook-url https://…]",
       "  HTTP 429 exits 7 (rate_limited) with retry_after_seconds",
@@ -122,7 +123,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "dismiss",
-    summary: "Dismiss Vortex findings you verified are wrong (audited)",
+    summary: "Dismiss Vortex findings you verified are wrong, or the author or owner declined or deferred (audited)",
     usage: [
       "mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview",
       "  Lists the review's findings (ids) and the seam gate; writes nothing",
@@ -130,6 +131,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--finding <id>]… | --all (every finding of that review)  [--evidence <url>] [--json]",
       "  Without --review, the Vortex review at --head that holds the findings is used",
       "  A finding id is its review comment id, offdiff-<n> or its D-<12 hex> dismissal key",
+      "  --reason says why each finding is wrong, or quotes the author's or owner's decision to decline it or defer it; --evidence is optional",
       "  Needs write access on GitHub; refuses a moved head, another review, an ambiguous or unknown id",
       "  Clears the seam gate only when every finding of that seam review is dismissed",
       "  Clears the Vortex gate at the head once every Vortex Blocker (error finding) at that head is dismissed",
@@ -248,6 +250,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--cyclone-skip-ci on|off]",
       "  [--cyclone-patch-unverified on|off]  Patch languages we cannot typecheck",
       "  [--vortex-seam on|off] [--vortex-skip-all-clear on|off]",
+      "  [--vortex-secondary-findings on|off]  Swarm lists its lower-confidence findings in the review; off shows only the count",
       "  [--issue-review on|off]  Account default for Vortex issue reviews; --repo overrides it per repository",
       "  [--auto-land on|off]  Auto land default for new stacks",
       "  [--auto-land-settle <seconds>]  How long Auto land waits before queueing (15-300, default 60)",
@@ -274,8 +277,10 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     usage: [
       "mergestorm memory list [--scope user|repo] [--repo <owner/repo>] [--kind <kind>] [--json]",
       "mergestorm memory search <query> [--repo <owner/repo>] [--limit <1-20>] [--json]",
-      "mergestorm memory add <text> --kind rule|style|preference|fact|project [--repo <owner/repo>] [--keep-both] [--json]",
+      `mergestorm memory add <text> --kind ${MEMORY_WRITE_KINDS.join("|")} [--repo <owner/repo>] [--keep-both] [--json]`,
       "mergestorm memory update <id> <text> [--kind <kind>] [--json]",
+      "  A rule cannot be added or changed here: the account owner adds or edits it on the Memory page,",
+      "  or states it to Breeze in a chat or in a GitHub comment.",
       "mergestorm memory delete <id> [--json]",
       "mergestorm memory mode [off|on_request|all] [--json]  Read or set whether Breeze remembers",
     ],
@@ -332,7 +337,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "mergestorm stack list [--json]  List registered stacks",
       "mergestorm stack status <stack-id> [--json]  Enriched stack status",
       "mergestorm stack wait <stack-id> [--json] [--timeout <s>]  Wait for stack attention (default 45s, max 300s; 0 = one snapshot, no wait). --json: one document on stdout; timeout notice on stderr, exit 5",
-      "mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--json]  Background watcher: silent while waiting; MS-WATCH ATTENTION exits 3, MS-WATCH LANDED exits 0",
+      "mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--queue-stalled-seen <iso>] [--json]  Background watcher: silent while waiting; MS-WATCH ATTENTION exits 3, MS-WATCH LANDED exits 0",
       "mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review on|off|default] [--auto-patch on|off|default] [--auto-resolve-conflicts on|off|default] [--auto-fix-ci on|off|default] [--json]  Per-stack policy",
       "mergestorm stack adopt <owner/repo>#<pr> [--auto-land on|off] [--auto-review on|off] [--auto-patch on|off] [--auto-resolve-conflicts on|off] [--auto-fix-ci on|off]  Import an open PR chain",
       "mergestorm stack restack <stack-id>   Restack stack descendants",

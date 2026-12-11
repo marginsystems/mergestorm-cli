@@ -107,7 +107,6 @@ export function toReviewJobEnvelope(
 export function swarmLabel(
   envelope: Pick<ReviewJobEnvelope, "swarm_mode" | "swarm_models">,
 ): string | null {
-  const models = envelope.swarm_models.join(", ");
-  if (envelope.swarm_mode && models) return `${envelope.swarm_mode} (${models})`;
-  return envelope.swarm_mode || models || null;
+  const mode = envelope.swarm_mode === "normal" || envelope.swarm_mode === "max" ? "on" : envelope.swarm_mode;
+  return mode || null;
 }

@@ -2164,6 +2164,22 @@ test("#8144 #8171: a printed restart command carrying both --ci-failure-seen and
     /--ci-pending-seen must be an ISO timestamp/);
 });
 
+test("#8884: a printed restart command carrying --queue-stalled-seen parses into the cursor", async () => {
+  const stackId = "11111111-1111-4111-8111-111111111111";
+  const cursor = { enrolledHeadSha: null, queueStalledSeenAt: "2026-12-10T14:18:23.000Z" };
+  const restart = stackWatchBackgroundCommand(stackId, cursor);
+  assert.equal(restart, `mg stack watch ${stackId} --queue-stalled-seen 2026-12-10T14:18:23.000Z`);
+  const seen: RunStackWatchOptions[] = [];
+  const runStackWatch = async (_cfg: unknown, _id: string, opts: RunStackWatchOptions = {}) => {
+    seen.push(opts);
+    return { outcome: "landed", exitCode: 0, envelope: null } as StackWatchLoopResult;
+  };
+  await cmdStackWatch(restart.split(" ").slice(3), { loadConfig: async () => ({}), runStackWatch });
+  assert.deepEqual(seen[0]?.cursor, { stackId, ...cursor });
+  await assert.rejects(() => cmdStack(["watch", stackId, "--queue-stalled-seen", "yesterday"]),
+    /--queue-stalled-seen must be an ISO timestamp/);
+});
+
 test("stack watch prints MS-WATCH ATTENTION failed when it cannot start, so a loop waiting for a marker wakes", async () => {
   const stackId = "86dfb7ca-9e21-4b07-890f-c91c74570924";
   const joined = "--head a248217b24ffb007eb77cc305327736c3de782a9 --bounce-id feddf111-0de4-4451-b965-67ebe3fd504b " +

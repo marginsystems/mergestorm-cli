@@ -740,6 +740,16 @@ test("stack watch attention for a bounce prints the restart command that carries
     `restart="mg stack watch ${stackId} --bounce-id bounce-1 --after-finished-at 2026-10-18T10:00:00.000Z"`]);
 });
 
+test("#8884: stack watch attention for a stuck merge queue prints the restart command that carries --queue-stalled-seen", async () => {
+  const cursor: StackWatchCursor = { stackId, enrolledHeadSha: headA, queueStalledSeenAt: "2026-12-10T14:18:23.000Z" };
+  const blocker = "Merge queue stuck: Merge queue running for 50m: no reason recorded";
+  const { run, lines } = harness([attention(blocker, { cursor })]);
+  const result = await run;
+  assert.equal(result.exitCode, STACK_WATCH_EXIT.attention);
+  assert.deepEqual(lines, [`MS-WATCH ATTENTION pr=12 head=${headA} blocker="${blocker}" repair=none ` +
+    `restart="mg stack watch ${stackId} --queue-stalled-seen 2026-12-10T14:18:23.000Z"`]);
+});
+
 function stack8Snapshot(): StackDto {
   const H1 = "332a61e".padEnd(40, "1");
   const H2 = "827099e".padEnd(40, "2");

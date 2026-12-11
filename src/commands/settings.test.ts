@@ -31,6 +31,7 @@ const SETTINGS_BODY = {
   cyclone_patch_unverified_languages: false,
   vortex_auto_overflow_enabled: false,
   vortex_skip_all_clear_comments: false,
+  vortex_show_secondary_findings: true,
   vortex_seam_specialist_enabled: true,
   vortex_governance_specialist_enabled: false,
   auto_land_default: false,
@@ -76,6 +77,8 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--auto-land-settle", "15"], "patch", { auto_land_settle_seconds: 15 }],
     [["--vortex-skip-all-clear", "on"], "patch", { vortex_skip_all_clear_comments: true }],
     [["--vortex-skip-all-clear=off"], "patch", { vortex_skip_all_clear_comments: false }],
+    [["--vortex-secondary-findings", "off"], "patch", { vortex_show_secondary_findings: false }],
+    [["--vortex-secondary-findings=on"], "patch", { vortex_show_secondary_findings: true }],
     [["--vortex-skip-check", "neutral", "--vortex-findings=failure", "--cyclone-fail-check", "neutral"], "patch",
       { vortex_bot_skip_check: "neutral", vortex_findings_check: "failure", cyclone_patch_failure_check: "neutral" }],
     [["--vortex-findings", "success"], "patch", { vortex_findings_check: "success" }],
@@ -149,8 +152,6 @@ test("parseSettingsArgs collects every flag with both value forms", () => {
     "--cyclone-skip-ci",
     "off",
     "--cyclone-patch-unverified=on",
-    "--vortex-auto-overflow",
-    "off",
     "--vortex-skip-all-clear=on",
     "--vortex-seam=on",
     "--vortex-governance",
@@ -167,7 +168,6 @@ test("parseSettingsArgs collects every flag with both value forms", () => {
     repo_overview_enabled: true,
     cyclone_skip_ci_enabled: false,
     cyclone_patch_unverified_languages: true,
-    vortex_auto_overflow_enabled: false,
     vortex_skip_all_clear_comments: true,
     vortex_seam_specialist_enabled: true,
     vortex_governance_specialist_enabled: true,
@@ -423,6 +423,7 @@ test("Config tab excludes enum and login rows", () => {
     assert.ok(!rows.some((row) => row.key === key));
   }
   assert.ok(rows.some((row) => row.key === "vortex_skip_all_clear_comments"));
+  assert.ok(rows.some((row) => row.key === "vortex_show_secondary_findings"));
 });
 
 const REPO_BODY = {

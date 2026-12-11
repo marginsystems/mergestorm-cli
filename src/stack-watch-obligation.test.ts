@@ -91,6 +91,18 @@ test("#8171: the CI pending reminder carries its shown time into the restart com
   assert.ok(!other.message.includes("If the pending check is healthy"));
 });
 
+test("#8884: a reported queue stall carries its shown time into the restart command and the next stack_wait args", () => {
+  const cursor = { enrolledHeadSha: "a".repeat(40), queueStalledSeenAt: "2026-12-10T14:18:23.000Z" };
+  const restart = `mg stack watch ${stackId} --queue-stalled-seen 2026-12-10T14:18:23.000Z`;
+  assert.equal(stackWatchBackgroundCommand(stackId, cursor), restart);
+  const stuck = stackWatchObligation({ stackId, terminal: null, cursor,
+    attention: { prNumber: 7, blocker: "Merge queue stuck: Merge queue running for 50m: no reason recorded" } });
+  assert.equal(stuck.next?.args.queue_stalled_seen, "2026-12-10T14:18:23.000Z");
+  assert.ok(stuck.message.includes(`Once you have told the human, start \`${restart}\``));
+  const other = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "Conflict" } });
+  assert.ok(!other.message.includes("Once you have told the human"));
+});
+
 test("#8144 #8171: a cursor carrying both acknowledgements restarts with both flags and passes both to stack_wait", () => {
   const cursor = { enrolledHeadSha: "a".repeat(40), ciFailureSeen: "eyJoZWFk", ciPendingSeenAt: "2026-12-01T15:39:02.000Z" };
   const restart = `mg stack watch ${stackId} --ci-failure-seen eyJoZWFk --ci-pending-seen 2026-12-01T15:39:02.000Z`;

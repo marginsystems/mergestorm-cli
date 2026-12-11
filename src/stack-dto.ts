@@ -594,6 +594,49 @@ export const BOUNCE_KIND_LABELS: Readonly<Record<MergeQueueBounceKind, string>> 
   vortex_review: "Vortex review",
 };
 
+export const AUTO_LAND_WAIT_WORDS: Readonly<Record<string, string>> = {
+  mergeability_unknown: "GitHub has not said whether this PR can merge into its base",
+  members_remaining: "a PR that is not a layer of this stack is still open on the stack branch",
+  stack_dirty: "this layer is not clean (it has a conflict or needs a restack)",
+  must_consolidate: "this PR's base is not the stack's land target, and the stack has no review unit to promote it into",
+  missing_head: "GitHub returned no head commit for this PR",
+  pr_draft: "this PR is a draft",
+  trunk_in_land_target_without_land_pr: "the stack's commits are already in the land target, but no merged land PR was found",
+  land_pr_push_unreviewed: "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head",
+  land_pr_head_unexplained: "GitHub's activity list for the stack trunk does not show the push that made the land PR head",
+  conflict_unchanged: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since",
+  land_pr_unavailable: "the land PR cannot be opened or found",
+  github_unreadable: "Mergestorm cannot read this PR from GitHub",
+  land_gate_failed: "the check before landing keeps failing with an error",
+  readiness_check_failed: "the readiness check for this PR keeps failing with an error",
+  layer_without_pr: "a layer of this stack has no pull request",
+  parked_base: "this PR's base is a parked branch (mg-park-*) and has not been moved back",
+  pr_not_open: "GitHub shows this PR merged or closed, but the stack still lists it as open",
+  stack_without_unit: "the stack has more than one open layer but no review unit to promote them into",
+  ci_error: "CI reported an error on this head",
+  ci_unknown: "CI on this head is in a state Mergestorm cannot read",
+  ci_missing: "no CI run exists for this head",
+  cyclone_running: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)",
+  pr_not_mergeable: "GitHub or Mergestorm's merge check says this PR does not merge cleanly into its base",
+  layer_conflict: "this layer is marked as conflicting with its base",
+  retarget_failed: "moving this PR onto the stack branch failed at this head",
+  members_unreadable: "Mergestorm cannot read the review unit's promoted layers",
+  land_pr_head_moved: "the land PR's head moved after the land check passed",
+  missing_base: "GitHub returned no base commit for this PR",
+  unit_not_live: "the stack's review unit has landed or been abandoned, but a layer is still open",
+  layer_closed: "a layer was closed without merging, and Auto land waits for it to be reopened",
+  not_ready: "the readiness check says this PR is not ready and gives no reason",
+  seam_pending: "the integration review of this layer on the stack branch has not started",
+  seam_reviewing: "the integration review of this layer on the stack branch is running",
+  seam_pending_rereview: "the integration review of this layer on the stack branch waits for a re-review",
+  seam_findings: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear",
+  seam_failed: "the integration review of this layer on the stack branch failed",
+};
+
+export function autoLandWaitWords(reason: string): string {
+  return AUTO_LAND_WAIT_WORDS[reason] ?? reason.replaceAll("_", " ");
+}
+
 export function mergeQueueBounceLabel(entry: MergeQueueEntryDto): string {
   const detail = entry.bounceDetail;
   const kindLabel = detail ? BOUNCE_KIND_LABELS[detail.kind] : undefined;

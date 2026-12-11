@@ -17,6 +17,7 @@ import {
   ciPendingReminderSeen,
   mergeQueueWait,
   queueAwaitsLiveCi,
+  queueStalledSeen,
   stackBlockers,
   stackBlockersSummary,
   type StackBlockerReason,
@@ -1082,7 +1083,7 @@ test("a merge queue batch whose CI the queue still watches is a wait past 45 min
   assert.equal(queueAwaitsLiveCi(running({}), QUEUE_NOW), false);
 });
 
-test("a queued entry behind another stack's live entry is a named wait however long that entry has been live", () => {
+test("a queued entry behind another stack's live entry is a named wait while the queue keeps moving", () => {
   for (const aheadInRepo of [
     { stackId: "other-stack", state: "running" as const, claimedAt: minutesBefore(45), waitReason: null },
     { stackId: null, state: "waiting" as const, claimedAt: minutesBefore(120), waitReason: null },
@@ -1098,6 +1099,75 @@ test("a queued entry behind another stack's live entry is a named wait however l
   assert.equal(mergeQueueWait([bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(1),
     aheadInRepo: { stackId: "eb5aa0c4", state: "running", claimedAt: minutesBefore(45), waitReason: null } })], QUEUE_NOW)?.text,
   "Queued 1m behind stack eb5aa0c4, which has been running in the merge queue for 45m");
+});
+
+test("#8884: a stack queued behind a batch whose CI is still in flight waits, and is told only once the queue has not moved for 3 hours", () => {
+  const behind = (claimedMinutes: number, progressMinutes: number | null) => bounce({
+    state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(Math.min(claimedMinutes, 30)),
+    aheadInRepo: { stackId: "6794c51c", state: "running", claimedAt: minutesBefore(claimedMinutes), waitReason: null },
+    repoQueue: { queuedAhead: 6, progressAt: progressMinutes === null ? null : minutesBefore(progressMinutes) },
+  });
+  for (const [claimed, progress] of [[49, 49], [170, 170], [240, 60]] as const) {
+    const result = stackBlockers(stack(), [behind(claimed, progress)], {}, QUEUE_NOW);
+    assert.equal(result.attention, null, `claimed ${claimed}m, progress ${progress}m`);
+    assert.match(result.queueWait?.text ?? "", /^Queued \d+m behind stack 6794c51c, which has been running in the merge queue for \d+m$/);
+  }
+  const stuck = stackBlockers(stack(), [behind(200, 190)], {}, QUEUE_NOW);
+  assert.equal(stuck.attention?.blocker,
+    "Merge queue stuck: Queued 30m behind stack 6794c51c, which has been running in the merge queue for 200m; the queue has not started, landed or bounced an entry for 190m, past the 180m ceiling");
+  assert.equal(stuck.repair?.kind, "queue_stalled");
+  const steps = stuck.repair?.kind === "queue_stalled" ? stuck.repair.steps : "";
+  assert.match(steps, /behind stack 6794c51c/);
+  assert.match(steps, /Nothing on feature needs a change/);
+  assert.match(steps, /mg queue rm 6794c51c/);
+  assert.doesNotMatch(steps, /has held #42/);
+  assert.doesNotMatch(steps, /mg queue rm stack,/);
+  assert.equal(stuck.queueStalledReported, true);
+  const noProgressRecord = stackBlockers(stack(), [behind(200, null)], {}, QUEUE_NOW);
+  assert.equal(noProgressRecord.repair?.kind, "queue_stalled");
+});
+
+test("#8884: the stack's own entry is stalled when its CI failed, was cancelled or has run past 3 hours", () => {
+  const ci = (...states: MergeQueueBatchCiCheckState[]) => ({
+    sha: NEXT, observedAt: minutesBefore(1),
+    checks: states.map((state, index) => ({ name: `check-${index}`, state, startedAt: minutesBefore(40), completedAt: null })),
+  });
+  const inBatch = (claimedMinutes: number, batchCi: ReturnType<typeof ci>) => bounce({ state: "running", bounceDetail: null, finishedAt: null,
+    claimedAt: minutesBefore(claimedMinutes), batch: { id: "batch", position: 1, size: 5, state: "verifying", landedCount: 0, ci: batchCi } });
+  assertBlockerRows([
+    { label: "runner wait, 46m", stack: stack(), now: QUEUE_NOW, entries: [inBatch(46, ci("passed", "queued", "queued"))], blocker: null },
+    { label: "running, 170m", stack: stack(), now: QUEUE_NOW, entries: [inBatch(170, ci("running"))], blocker: null },
+    { label: "a failed check beside a running one", stack: stack(), now: QUEUE_NOW, entries: [inBatch(46, ci("failed", "running"))],
+      blocker: "Merge queue stuck: Merge queue running for 46m: no reason recorded", repair: "queue_stalled" },
+    { label: "a cancelled check beside a queued one", stack: stack(), now: QUEUE_NOW, entries: [inBatch(46, ci("cancelled", "queued"))],
+      blocker: "Merge queue stuck: Merge queue running for 46m: no reason recorded", repair: "queue_stalled" },
+    { label: "CI still running past the ceiling", stack: stack(), now: QUEUE_NOW, entries: [inBatch(181, ci("running"))],
+      blocker: "Merge queue stuck: Merge queue running for 181m: no reason recorded; its CI is still in flight past the 180m ceiling",
+      repair: "queue_stalled", steps: [/has held #42/] },
+  ]);
+  assert.equal(queueAwaitsLiveCi(inBatch(46, ci("failed", "running")), QUEUE_NOW), false);
+});
+
+test("#8884: a queue stall the watch already reported stays quiet for 45 minutes, and a new stall reports at once", () => {
+  const held = bounce({ state: "running", bounceDetail: null, finishedAt: null, claimedAt: minutesBefore(50) });
+  const first = stackBlockers(stack(), [held], {}, QUEUE_NOW);
+  assert.equal(first.repair?.kind, "queue_stalled");
+  assert.equal(first.queueStalledReported, true);
+  const seenAt = new Date(QUEUE_NOW).toISOString();
+  const restarted = stackBlockers(stack(), [held], { queueStalledSeenAt: seenAt }, QUEUE_NOW + 60_000);
+  assert.equal(restarted.attention, null);
+  assert.equal(restarted.repair, null);
+  assert.equal(restarted.queueStalledReported, false);
+  assert.match(restarted.queueWait?.text ?? "", /^Merge queue running for 51m/);
+  const later = stackBlockers(stack(), [held], { queueStalledSeenAt: seenAt }, QUEUE_NOW + 45 * 60_000);
+  assert.equal(later.repair?.kind, "queue_stalled");
+  const reclaimed = bounce({ state: "running", bounceDetail: null, finishedAt: null, claimedAt: new Date(QUEUE_NOW + 60_000).toISOString() });
+  const fresh = stackBlockers(stack(), [reclaimed], { queueStalledSeenAt: seenAt }, QUEUE_NOW + 47 * 60_000);
+  assert.equal(fresh.repair?.kind, "queue_stalled");
+  const notPickedUp = bounce({ state: "queued", bounceDetail: null, finishedAt: null, enqueuedAt: minutesBefore(50),
+    repoQueue: { queuedAhead: 0, progressAt: minutesBefore(300) } });
+  assert.equal(stackBlockers(stack(), [notPickedUp], { queueStalledSeenAt: seenAt }, QUEUE_NOW + 60_000).attention, null);
+  assert.equal(queueStalledSeen({ text: "", stalled: true, since: null, waitReason: null }, seenAt, QUEUE_NOW), false);
 });
 
 test("pending CI is attention only when Cyclone proved the runs cancelled and left it for a person", () => {

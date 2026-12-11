@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { afterEach, test } from "node:test";
 import { CommandError } from "./errors.js";
-import { deleteMemory, getMemoryMode, listMemories, memoryChatId, saveMemory, searchMemories, setMemoryMode, updateMemory } from "./memory-api.js";
+import { MEMORY_KINDS, MEMORY_WRITE_KINDS, deleteMemory, getMemoryMode, isMemoryKind, listMemories, memoryChatId, saveMemory, searchMemories, setMemoryMode, updateMemory } from "./memory-api.js";
 
 const CFG = { apiKey: "msk_live_test", apiBase: "https://api.example.test", ignoreEnv: true };
 const ID = "00000000-0000-4000-8000-000000000001";
@@ -21,6 +22,19 @@ function respond(status: number, body: unknown, headers: Record<string, string> 
   };
   return calls;
 }
+
+test("every memory kind but rule can be written, and workflow is a kind", () => {
+  assert.deepEqual(MEMORY_WRITE_KINDS, ["style", "preference", "fact", "project", "workflow"]);
+  assert.equal(isMemoryKind("workflow"), true);
+  assert.equal(isMemoryKind("opinion"), false);
+});
+
+test("the memory kinds are the kinds the published API schema lists", async () => {
+  const spec = await readFile(new URL("../../../docs/openapi.v1.yaml", import.meta.url), "utf8").catch(() => null);
+  if (spec === null) return;
+  const published = /^ {4}MemoryKind:\n {6}type: string\n {6}enum: \[([^\]]+)\]$/m.exec(spec)?.[1]?.split(",").map((kind) => kind.trim());
+  assert.deepEqual([...MEMORY_KINDS], published);
+});
 
 test("memoryChatId accepts a chat id and ignores anything else", () => {
   assert.equal(memoryChatId(` ${CHAT.toUpperCase()} `), CHAT);

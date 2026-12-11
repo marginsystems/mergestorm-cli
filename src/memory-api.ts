@@ -4,12 +4,30 @@ import { CommandError, REVIEW_EXIT, rateLimitedMessage, type CommandErrorCode } 
 
 export const MEMORY_MODES = ["off", "on_request", "all"] as const;
 export const MEMORY_SCOPES = ["user", "repo"] as const;
-export const MEMORY_KINDS = ["rule", "style", "preference", "fact", "project"] as const;
+export const MEMORY_KINDS = ["rule", "style", "preference", "fact", "project", "workflow"] as const;
+export const MEMORY_PUBLIC_REPO_USES = ["auto", "allowed", "held_back"] as const;
+export const MEMORY_PUBLIC_REPO_REASONS = [
+  "public_github",
+  "owner_allowed",
+  "user_scope",
+  "other_repo",
+  "owner_held_back",
+  "private_chat",
+  "private_github",
+  "memory_page",
+  "api",
+  "unverified_origin",
+  "source_url_mismatch",
+  "not_owner_stated",
+] as const;
+export const MEMORY_WRITE_KINDS = MEMORY_KINDS.filter((kind) => kind !== "rule");
 export const MEMORY_SEARCH_LIMIT_MAX = 20;
 
 export type MemoryMode = (typeof MEMORY_MODES)[number];
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
+export type MemoryPublicRepoUse = (typeof MEMORY_PUBLIC_REPO_USES)[number];
+export type MemoryPublicRepoReason = (typeof MEMORY_PUBLIC_REPO_REASONS)[number];
 
 export type MemoryItem = {
   id: string;
@@ -21,6 +39,9 @@ export type MemoryItem = {
   source_url: string | null;
   created_at: string;
   updated_at: string;
+  public_repo_use?: MemoryPublicRepoUse;
+  public_repo_eligible?: boolean;
+  public_repo_reason?: MemoryPublicRepoReason;
 };
 
 export type MemoryList = { memory_mode: MemoryMode; items: MemoryItem[] };

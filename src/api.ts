@@ -1999,7 +1999,7 @@ export type PrFindingDismissResult = {
     other_gates: "unchanged";
   };
   stack_id: string | null;
-  threads?: Array<{ finding_id: string; state: "resolved" | "already_resolved" | "not_found" | "failed" }>;
+  threads?: Array<{ finding_id: string; state: "resolved" | "already_resolved" | "not_found" | "refused" | "failed" }>;
 };
 
 export function dismissThreadsLine(result: Pick<PrFindingDismissResult, "threads">): string | null {
@@ -2008,10 +2008,14 @@ export function dismissThreadsLine(result: Pick<PrFindingDismissResult, "threads
   const closed = threads.filter((thread) => thread.state === "resolved" || thread.state === "already_resolved").length;
   const failed = threads.filter((thread) => thread.state === "failed").map((thread) => thread.finding_id);
   const missing = threads.filter((thread) => thread.state === "not_found").map((thread) => thread.finding_id);
+  const refused = threads.filter((thread) => thread.state === "refused").map((thread) => thread.finding_id);
   return [
     `GitHub threads: ${closed} of ${threads.length} resolved.`,
     ...(failed.length ? [`Could not resolve ${failed.join(", ")}; run the same dismissal again to retry.`] : []),
     ...(missing.length ? [`No thread found for ${missing.join(", ")}.`] : []),
+    ...(refused.length
+      ? [`Mergestorm cannot resolve threads on this repository; resolve ${refused.join(", ")} on GitHub. The dismissal is recorded.`]
+      : []),
   ].join(" ");
 }
 

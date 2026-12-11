@@ -46,6 +46,13 @@ test("memory with no subcommand prints the usage", async () => {
   assert.match(lines.join("\n"), /mergestorm memory list/);
 });
 
+test("the usage lists rule as a kind to list by, not as one add and update take, and says where a rule comes from", async () => {
+  const text = (await run(["help"], {})).join("\n");
+  assert.match(text, /kind is one of rule, style, preference, fact, project, workflow\./);
+  assert.match(text, /add and update take style, preference, fact, project, workflow\. A rule cannot be added or changed here:/);
+  assert.match(text, /the account owner adds or edits it on the Memory page, or states it to Breeze/);
+});
+
 test("memory list prints the mode and each memory, or JSON", async () => {
   const seen: unknown[] = [];
   const listMemories = async (filter: unknown) => {
@@ -54,6 +61,10 @@ test("memory list prints the mode and each memory, or JSON", async () => {
   };
   assert.deepEqual(await run(["list", "--repo", "acme/web"], { listMemories }), ["Memory is all. 1 memory.", `${ID}  (fact) Ships on Fridays`]);
   assert.deepEqual(seen, [{ repo: "acme/web" }]);
+  await run(["list", "--kind", "rule"], { listMemories });
+  assert.deepEqual(seen.at(-1), { kind: "rule" });
+  await run(["list", "--kind", "workflow"], { listMemories });
+  assert.deepEqual(seen.at(-1), { kind: "workflow" });
   const json = await run(["list", "--json"], { listMemories });
   assert.deepEqual(JSON.parse(json.join("\n")), { memory_mode: "all", items: [memory()] });
 });
@@ -64,11 +75,29 @@ test("memory add needs a kind and sends the Breeze chat id", async () => {
     sent.push(input);
     return { id: ID, merged: false };
   };
-  await assert.rejects(run(["add", "Use", "pnpm"], { saveMemory }), (err) => err instanceof CommandError && err.code === "usage");
+  await assert.rejects(
+    run(["add", "Use", "pnpm"], { saveMemory }),
+    (err) => err instanceof CommandError && err.code === "usage" && err.message.startsWith("add needs --kind (style, preference, fact, project, workflow)\n"),
+  );
   assert.deepEqual(await run(["add", "Use", "pnpm", "--kind", "rule", "--repo", "acme/web"], { saveMemory }, CHAT), [`Saved to memory as ${ID}.`]);
   assert.deepEqual(await run(["add", "Use", "pnpm", "--kind", "rule", "--keep-both"], { saveMemory }, CHAT), [`Saved to memory as ${ID}.`]);
   assert.deepEqual(sent, [{ text: "Use pnpm", kind: "rule", repo: "acme/web", chatId: CHAT }, { text: "Use pnpm", kind: "rule", chatId: CHAT, keepBoth: true }]);
   await assert.rejects(run(["list", "--keep-both"], {}), (err) => err instanceof CommandError && err.code === "usage");
+});
+
+test("memory add and update send the workflow kind", async () => {
+  const sent: unknown[] = [];
+  const saveMemory: NonNullable<MemoryDeps["api"]>["saveMemory"] = async (input) => {
+    sent.push(input);
+    return { id: ID, merged: false };
+  };
+  const updateMemory: NonNullable<MemoryDeps["api"]>["updateMemory"] = async (id, change) => {
+    sent.push([id, change]);
+    return { id, text: change.text };
+  };
+  await run(["add", "Reply", "in", "one", "line", "--kind", "workflow"], { saveMemory }, CHAT);
+  await run(["update", ID, "Reply", "in", "two", "lines", "--kind", "workflow"], { updateMemory });
+  assert.deepEqual(sent, [{ text: "Reply in one line", kind: "workflow", chatId: CHAT }, [ID, { text: "Reply in two lines", kind: "workflow" }]]);
 });
 
 test("memory search joins the query and says when memory is off", async () => {

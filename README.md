@@ -2,6 +2,8 @@
 
 Review a local git diff with Mergestorm without opening a GitHub PR — for local loops and CI. Diffs are reviewed by the same engine as PR reviews and each review consumes one standard credit.
 
+If Mergestorm is useful to you, please star [marginsystems/mergestorm-cli](https://github.com/marginsystems/mergestorm-cli) on GitHub: it helps other developers find it.
+
 Requires **Node.js 22+**.
 
 ## Install
@@ -27,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.75`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.76`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -48,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.75                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.76                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.75: CLI/MCP client headers; quiet queue wait       │
+│       ▀       New in v0.3.76: Watch: slow merge queue batches wait           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -121,14 +123,14 @@ mergestorm stack wait <stack-id> [--timeout <s>]  Wait for stack attention (defa
 mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <text>] [--max <min>] [--head <sha>] [--json]  Background stack watcher (see below)
 mergestorm stack reset --force  Clear local authoring state (not branches/PRs)
 mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview   List a Vortex review's finding ids and the seam gate
-mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>  Dismiss verified-wrong findings (`--all` for the whole review, `--evidence <url>`, `--json`)
+mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>  Dismiss findings verified wrong, or declined or deferred by the author or owner (`--all` for the whole review, `--evidence <url>`, `--json`)
 ```
 
 ### Watching a stack in the background
 
 `mg stack watch <stack-id>` is for agents that cannot hold a long turn open. Run it as a background command only after confirming that your host can resume the task on completion or output matching `MS-WATCH (ATTENTION|LANDED)`. The process monitors the stack; it does not itself resume a Codex, Claude Code, or Cursor conversation. Without a notification mechanism, keep using bounded `stack_wait` calls or explicitly report that automatic follow-up is unavailable. While it waits it spends no model tokens and talks only to the Mergestorm API, not GitHub.
 
-- It calls `stack wait` in slices of at most 300s and carries the cursor (`enrolled_head_sha`, `after_finished_at`, `bounce_id`, `ci_failure_seen`, `ci_pending_seen`) from one slice to the next.
+- It calls `stack wait` in slices of at most 300s and carries the cursor (`enrolled_head_sha`, `after_finished_at`, `bounce_id`, `ci_failure_seen`, `ci_pending_seen`, `queue_stalled_seen`) from one slice to the next.
 - It prints nothing while the stack is `waiting` or `in_progress`, including while Cyclone or Vortex holds the blocked PR (`busy[]`, `actAfter: "agents_idle"`).
 - On attention it prints `MS-WATCH ATTENTION pr=<n> head=<sha> blocker="<blocker>" repair=<kind>` and exits 3. Attention names the lowest layer with a blocker an agent must fix, on any layer of the stack, not only the current candidate.
 - A confirmed landing prints `MS-WATCH LANDED stack=<id> reason=landed` and exits 0. `closed`, `archived` and `not_found` end the watch with `MS-WATCH ATTENTION stack=<id> reason=<reason>` and exit 3. A missing stack does not prove a landing; verify each PR before reporting it merged.
@@ -233,18 +235,17 @@ Logs out of the active account (or the one named with `--account`): revokes that
 
 ### `review [base] [head]`
 
-Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a `max` swarm can exceed 3 minutes). The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. GitHub Vortex will read house-rule files in a later PR (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules). That ingest is not shipping yet.
+Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a swarm review can exceed 3 minutes). The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. GitHub Vortex will read house-rule files in a later PR (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules). That ingest is not shipping yet.
 
 ```bash
 mergestorm review              # discovered trunk (origin/HEAD, main, or master)...HEAD
 mergestorm review develop      # develop...HEAD
 mergestorm review main feat/x  # main...feat/x
-mergestorm review main --swarm normal
-mergestorm review main --swarm max
+mergestorm review main --swarm on
 mergestorm review --json --context "focus on auth" --context-file docs/adr/007.md
 ```
 
-`--swarm` picks how many models run the first review: `off` is Claude alone (1 credit); `normal` adds OpenAI and posts every finding with duplicates merged (2 credits); `max` runs three models across Claude and OpenAI and posts all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding (3 credits). Omit it to use the signed-in user's saved swarm mode from the dashboard. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode> (<companies>)` when a swarm ran.
+`--swarm` turns Swarm mode on or off for the first review: `off` runs a standard Vortex review; `on` enables Swarm mode for deeper first-pass coverage. Both are charged by usage. `normal` and `max` are older names for `on` and still work. Omit it to use the signed-in user's saved swarm mode from the dashboard. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode>`.
 
 `--router` and `--specialists` are no longer used: Vortex specialists were replaced by swarm mode. Both flags are still accepted so old scripts keep working; passing either prints one notice on stderr and sends nothing for it.
 

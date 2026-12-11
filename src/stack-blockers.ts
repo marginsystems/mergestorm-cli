@@ -1,4 +1,6 @@
 import {
+  AUTO_LAND_WAIT_WORDS,
+  autoLandWaitWords,
   CYCLONE_CI_FIX_HELD_REASON,
   CYCLONE_FIX_HELD_REASON,
   deriveStackAgentsBusy,
@@ -822,48 +824,6 @@ const CI_UNREADABLE_PERMISSION: Readonly<Record<string, string>> = {
   ci_unreadable: "Checks: read and Commit statuses: read",
 };
 
-const AUTO_LAND_WAIT_WORDS: Readonly<Record<string, string>> = {
-  mergeability_unknown: "GitHub has not said whether this PR can merge into its base",
-  members_remaining: "a PR that is not a layer of this stack is still open on the stack branch",
-  stack_dirty: "this layer is not clean (it has a conflict or needs a restack)",
-  must_consolidate: "this PR's base is not the stack's land target, and the stack has no review unit to promote it into",
-  missing_head: "GitHub returned no head commit for this PR",
-  pr_draft: "this PR is a draft",
-  trunk_in_land_target_without_land_pr: "the stack's commits are already in the land target, but no merged land PR was found",
-  land_pr_push_unreviewed: "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head",
-  land_pr_head_unexplained: "GitHub's activity list for the stack trunk does not show the push that made the land PR head",
-  conflict_unchanged: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since",
-  land_pr_unavailable: "the land PR cannot be opened or found",
-  github_unreadable: "Mergestorm cannot read this PR from GitHub",
-  land_gate_failed: "the check before landing keeps failing with an error",
-  readiness_check_failed: "the readiness check for this PR keeps failing with an error",
-  layer_without_pr: "a layer of this stack has no pull request",
-  parked_base: "this PR's base is a parked branch (mg-park-*) and has not been moved back",
-  pr_not_open: "GitHub shows this PR merged or closed, but the stack still lists it as open",
-  stack_without_unit: "the stack has more than one open layer but no review unit to promote them into",
-  ci_error: "CI reported an error on this head",
-  ci_unknown: "CI on this head is in a state Mergestorm cannot read",
-  ci_missing: "no CI run exists for this head",
-  cyclone_running: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)",
-  pr_not_mergeable: "GitHub or Mergestorm's merge check says this PR does not merge cleanly into its base",
-  layer_conflict: "this layer is marked as conflicting with its base",
-  retarget_failed: "moving this PR onto the stack branch failed at this head",
-  members_unreadable: "Mergestorm cannot read the review unit's promoted layers",
-  land_pr_head_moved: "the land PR's head moved after the land check passed",
-  missing_base: "GitHub returned no base commit for this PR",
-  unit_not_live: "the stack's review unit has landed or been abandoned, but a layer is still open",
-  layer_closed: "a layer was closed without merging, and Auto land waits for it to be reopened",
-  not_ready: "the readiness check says this PR is not ready and gives no reason",
-  seam_pending: "the integration review of this layer on the stack branch has not started",
-  seam_reviewing: "the integration review of this layer on the stack branch is running",
-  seam_pending_rereview: "the integration review of this layer on the stack branch waits for a re-review",
-  seam_findings: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear",
-  seam_failed: "the integration review of this layer on the stack branch failed",
-};
-
-function autoLandWaitWords(reason: string): string {
-  return AUTO_LAND_WAIT_WORDS[reason] ?? reason.replaceAll("_", " ");
-}
 
 function ciUnreadableForGood(wait: Pick<AutoLandWaitDto, "detail">): boolean {
   return /\bHTTP 40[34]\b/.test(wait.detail ?? "");
@@ -975,6 +935,8 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
 }
 
 const MERGE_QUEUE_STALL_ATTENTION_MS = 45 * 60_000;
+const MERGE_QUEUE_CEILING_MS = 3 * 60 * 60_000;
+const MERGE_QUEUE_CEILING_MINUTES = MERGE_QUEUE_CEILING_MS / 60_000;
 const MERGE_QUEUE_CI_OBSERVATION_FRESH_MS = 15 * 60_000;
 const MERGE_QUEUE_STALLED_PREFIX = "Merge queue stuck: ";
 const LIVE_QUEUE_STATES: readonly string[] = ["queued", "running", "waiting"];
@@ -991,10 +953,20 @@ export type MergeQueueWait = {
   text: string;
   stalled: boolean;
   notPickedUp?: boolean;
+  behindLive?: { stackId: string | null; state: "running" | "waiting"; claimedAt: string | null };
   since: string | null;
+  stallSince?: string | null;
   waitReason: string | null;
   idleSince?: string | null;
 };
+
+function latestIso(values: readonly (string | null | undefined)[]): string | null {
+  let latest: string | null = null;
+  for (const value of values) {
+    if (value && Number.isFinite(Date.parse(value)) && (latest === null || Date.parse(value) > Date.parse(latest))) latest = value;
+  }
+  return latest;
+}
 
 function minutesOf(ms: number | null): number {
   return ms == null ? 0 : Math.floor(ms / 60_000);
@@ -1005,7 +977,15 @@ export function queueAwaitsLiveCi(entry: MergeQueueEntryDto, nowMs: number): boo
   if (!ci) return false;
   const observedMs = waitedMs(ci.observedAt, nowMs);
   return observedMs != null && observedMs <= MERGE_QUEUE_CI_OBSERVATION_FRESH_MS &&
-    ci.checks.some((check) => check.state === "running" || check.state === "queued");
+    ci.checks.some((check) => check.state === "running" || check.state === "queued") &&
+    !ci.checks.some((check) => check.state === "failed" || check.state === "cancelled");
+}
+
+export function queueStalledSeen(wait: MergeQueueWait, seenAt: string | null | undefined, nowMs: number): boolean {
+  const seenMs = Date.parse(seenAt ?? "");
+  const sinceMs = Date.parse(wait.stallSince ?? wait.since ?? "");
+  return Number.isFinite(seenMs) && Number.isFinite(sinceMs) && sinceMs <= seenMs && seenMs <= nowMs &&
+    nowMs - seenMs < MERGE_QUEUE_STALL_ATTENTION_MS;
 }
 
 export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: number): MergeQueueWait | null {
@@ -1039,23 +1019,34 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
     const aheadReason = ahead.waitReason?.trim() || null;
     const who = ahead.stackId ? `stack ${ahead.stackId}` : "another user's stack";
     const aheadFor = aheadMs == null ? "an unknown duration" : `${minutesOf(aheadMs)}m`;
+    const lastMove = latestIso([entry.repoQueue?.progressAt, ahead.claimedAt]);
+    const stillMs = lastMove ? waitedMs(lastMove, nowMs) : null;
+    const stuck = stillMs != null && stillMs >= MERGE_QUEUE_CEILING_MS;
     return {
-      text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}`,
-      stalled: false,
-      since: ahead.claimedAt, waitReason: aheadReason,
+      text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}${stuck ? `; the queue has not started, landed or bounced an entry for ${minutesOf(stillMs)}m, past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}`,
+      stalled: stuck,
+      behindLive: { stackId: ahead.stackId, state: ahead.state, claimedAt: ahead.claimedAt },
+      since: ahead.claimedAt, stallSince: lastMove, waitReason: aheadReason,
     };
   }
   const since = entry.claimedAt ?? null;
   const liveMs = since === null ? null : waitedMs(since, nowMs);
   const liveFor = liveMs == null ? "an unknown duration" : `${minutesOf(liveMs)}m`;
+  const awaitsCi = queueAwaitsLiveCi(entry, nowMs);
+  const pastCeiling = liveMs != null && liveMs >= MERGE_QUEUE_CEILING_MS;
   return {
-    text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}: ${reason ?? "no reason recorded"}`,
-    stalled: liveMs != null && liveMs >= MERGE_QUEUE_STALL_ATTENTION_MS && !queueAwaitsLiveCi(entry, nowMs),
+    text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}: ${reason ?? "no reason recorded"}${pastCeiling && awaitsCi ? `; its CI is still in flight past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}`,
+    stalled: liveMs != null && (pastCeiling || (liveMs >= MERGE_QUEUE_STALL_ATTENTION_MS && !awaitsCi)),
     since, waitReason: reason,
   };
 }
 
 function queueStalledSteps(stack: StackDto, layer: StackLayerDto, wait: MergeQueueWait): string {
+  if (wait.behindLive) {
+    const ahead = wait.behindLive;
+    const who = ahead.stackId ? `stack ${ahead.stackId}` : "another user's stack";
+    return `#${layer.prNumber} is queued in the merge queue for ${stack.owner}/${stack.repo} behind ${who}, ${ahead.state} since ${ahead.claimedAt ?? "an unknown time"}, and the queue has not started, landed or bounced an entry since ${wait.stallSince ?? "then"}, longer than the ${MERGE_QUEUE_CEILING_MINUTES}m the queue allows itself for CI and runner waits. Nothing on ${layer.branch} needs a change: do not patch or push for this, and do not take this stack out of the queue. Tell the human the entry ahead looks stuck: they can check its CI run and, if nothing is running, take that stack out of the queue so the queue moves on${ahead.stackId ? ` (mg queue rm ${ahead.stackId})` : ""}. Do not retarget the PR base.`;
+  }
   if (wait.notPickedUp) {
     return `#${layer.prNumber} has been queued in the merge queue for ${stack.owner}/${stack.repo} since ${wait.since ?? "it was enqueued"} and nothing is working on it or on an entry ahead of it${wait.idleSince ? `: the queue last claimed or finished an entry at ${wait.idleSince}` : ""}${wait.waitReason ? `; its last note is: ${wait.waitReason}` : ""}. Nothing on ${layer.branch} needs a change: do not patch or push for this. If the note says the base branch keeps moving, the queue is waiting for a quiet moment on it and continues by itself once pushes to that branch pause. Otherwise tell the human: the merge queue is not picking this entry up; they can take the stack out of the queue and enqueue it again (mg queue rm ${stack.id}, then mg queue add ${stack.id}). Do not retarget the PR base.`;
   }
@@ -1433,7 +1424,7 @@ function sameBlocker(a: Pick<StackBlocker, "prNumber" | "blocker">, b: Pick<Stac
 
 /** Pair-gate attention plus live hard blocks on every other open layer. */
 export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [],
-  cursor: Pick<StackWatchCursor, "bounceId" | "afterFinishedAt" | "ciFailureSeen" | "ciPendingSeenAt"> = {},
+  cursor: Pick<StackWatchCursor, "bounceId" | "afterFinishedAt" | "ciFailureSeen" | "ciPendingSeenAt" | "queueStalledSeenAt"> = {},
   nowMs: number = Date.now()) {
   const seen = decodeCiFailureSeen(cursor.ciFailureSeen);
   const ciPendingSeenAt = cursor.ciPendingSeenAt ?? null;
@@ -1456,6 +1447,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   const found: FoundBlocker[] = [];
   const mergeStateUnknownPrs = new Set<number>();
   const queueWait = stack.archivedAt ? null : mergeQueueWait(queue, nowMs);
+  const queueStalled = !!queueWait?.stalled && !queueStalledSeen(queueWait, cursor.queueStalledSeenAt, nowMs);
   for (const layer of open) {
     const selected = layer.prNumber === candidate?.prNumber;
     const inScope = selected || !candidate || layer.position > candidate.position;
@@ -1483,7 +1475,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
         waitNamed = true;
       }
     }
-    if (!result.blocker && selected && queueWait?.stalled) {
+    if (!result.blocker && selected && queueWait && queueStalled) {
       result = { blocker: `${MERGE_QUEUE_STALLED_PREFIX}${queueWait.text}`, reason: "queue_stalled", bounceKind: null };
     }
     if (!result.blocker) {
@@ -1525,7 +1517,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
       found.push({ issue: attention, reason: waiting.reason, layer: unlisted, bounce: undefined });
     }
   }
-  const queued: StackQueueWait | null = queueWait && candidate && !queueWait.stalled
+  const queued: StackQueueWait | null = queueWait && candidate && !queueStalled
     ? { prNumber: candidate.prNumber, headSha: candidate.headSha ?? null, text: queueWait.text,
       since: queueWait.since, waitReason: queueWait.waitReason }
     : null;
@@ -1593,7 +1585,8 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   }
   const ciFailure = attention ? ciFailureShown(stack, shownLayer, shownReason, attention.blocker) : null;
   return { attention, held, issues: shownIssues, currentCandidate, bounce, busy, agents, repair, landGatePending,
-    queueWait: queued, ciFailure, ciPendingReminder: !!attention && shownReason === "auto_land_ci_pending" };
+    queueWait: queued, ciFailure, ciPendingReminder: !!attention && shownReason === "auto_land_ci_pending",
+    queueStalledReported: !!attention && shownReason === "queue_stalled" };
 }
 
 function mergeabilitySettleIssue(

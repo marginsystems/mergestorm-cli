@@ -16,12 +16,14 @@ export function stackWatchBackgroundCommand(
     bounceId?: string | null;
     ciFailureSeen?: string | null;
     ciPendingSeenAt?: string | null;
+    queueStalledSeenAt?: string | null;
   } | null,
 ): string {
   return `mg stack watch ${shellArg(stackId)}${cursor?.bounceId ? ` --bounce-id ${shellArg(cursor.bounceId)}` : ""}${
     cursor?.afterFinishedAt ? ` --after-finished-at ${shellArg(cursor.afterFinishedAt)}` : ""}${
     cursor?.ciFailureSeen ? ` --ci-failure-seen ${shellArg(cursor.ciFailureSeen)}` : ""}${
-    cursor?.ciPendingSeenAt ? ` --ci-pending-seen ${shellArg(cursor.ciPendingSeenAt)}` : ""}`;
+    cursor?.ciPendingSeenAt ? ` --ci-pending-seen ${shellArg(cursor.ciPendingSeenAt)}` : ""}${
+    cursor?.queueStalledSeenAt ? ` --queue-stalled-seen ${shellArg(cursor.queueStalledSeenAt)}` : ""}`;
 }
 
 export type StackWatchDoneReason = "landed" | "closed" | "archived" | "not_found";
@@ -42,6 +44,7 @@ export type StackWatchNextArgs = {
   bounce_id?: string | null;
   ci_failure_seen?: string | null;
   ci_pending_seen?: string | null;
+  queue_stalled_seen?: string | null;
   timeout_s: 45;
 };
 
@@ -69,6 +72,7 @@ export type StackWatchObligationInput = {
     bounceId?: string | null;
     ciFailureSeen?: string | null;
     ciPendingSeenAt?: string | null;
+    queueStalledSeenAt?: string | null;
   } | null;
   status?: string;
   attention?: { prNumber: number; blocker: string } | null;
@@ -114,6 +118,7 @@ export function stackWatchNextArgs(
     ...(cursor && cursor.bounceId !== undefined ? { bounce_id: cursor.bounceId } : {}),
     ...(cursor && cursor.ciFailureSeen !== undefined ? { ci_failure_seen: cursor.ciFailureSeen } : {}),
     ...(cursor && cursor.ciPendingSeenAt !== undefined ? { ci_pending_seen: cursor.ciPendingSeenAt } : {}),
+    ...(cursor && cursor.queueStalledSeenAt !== undefined ? { queue_stalled_seen: cursor.queueStalledSeenAt } : {}),
     timeout_s: 45,
   };
 }
@@ -145,7 +150,7 @@ export function stackWatchObligation(input: StackWatchObligationInput): StackWat
   } else if (reason === "failed") {
     parts.push(`This read failed, which does not end the task. Call stack_wait once more with the same cursor; if that fails too, tell the human that stack ${input.stackId} is not landed and is no longer being watched.`);
   } else if (reason === "attention" && input.attention) {
-    parts.push(`First fix #${input.attention.prNumber} (${input.attention.blocker}); repair, when present, names the fix. Calling stack_wait again before fixing it returns the same attention. After your push, call stack_wait with this cursor and enrolled_head_sha set to the SHA you pushed, or start \`${background} --head <pushed-sha>\` in the background.${input.cursor?.bounceId ? ` If you handle it without a push (for example by turning Auto land back on), start \`${background}\` so this bounce is not reported again.` : ""}${input.cursor?.ciFailureSeen && input.attention.blocker.startsWith("CI failed") ? ` If you handle a CI failure without a push (for example by re-running the failed job), start \`${background}\` so the same failure is not reported again until this head's CI stops failing or 45 minutes pass.` : ""}${input.cursor?.ciPendingSeenAt && input.attention.blocker.startsWith("CI pending for ") ? ` If the pending check is healthy and you leave it running, start \`${background}\` so this reminder is not reported again for 45 minutes.` : ""}`);
+    parts.push(`First fix #${input.attention.prNumber} (${input.attention.blocker}); repair, when present, names the fix. Calling stack_wait again before fixing it returns the same attention. After your push, call stack_wait with this cursor and enrolled_head_sha set to the SHA you pushed, or start \`${background} --head <pushed-sha>\` in the background.${input.cursor?.bounceId ? ` If you handle it without a push (for example by turning Auto land back on), start \`${background}\` so this bounce is not reported again.` : ""}${input.cursor?.ciFailureSeen && input.attention.blocker.startsWith("CI failed") ? ` If you handle a CI failure without a push (for example by re-running the failed job), start \`${background}\` so the same failure is not reported again until this head's CI stops failing or 45 minutes pass.` : ""}${input.cursor?.ciPendingSeenAt && input.attention.blocker.startsWith("CI pending for ") ? ` If the pending check is healthy and you leave it running, start \`${background}\` so this reminder is not reported again for 45 minutes.` : ""}${input.cursor?.queueStalledSeenAt && input.attention.blocker.startsWith("Merge queue stuck: ") ? ` Once you have told the human, start \`${background}\` so the same stall is not reported again for 45 minutes; a new stall is reported at once.` : ""}`);
   } else if (reason === "unread") {
     parts.push("This tool did not read the stack's state; stack_wait will.");
   }

@@ -3,6 +3,7 @@ import { CommandError, REVIEW_EXIT } from "../errors.js";
 import {
   MEMORY_KINDS,
   MEMORY_SEARCH_LIMIT_MAX,
+  MEMORY_WRITE_KINDS,
   deleteMemory,
   getMemoryMode,
   isMemoryKind,
@@ -27,6 +28,8 @@ const MEMORY_USAGE = [
   "       mergestorm memory delete <id> [--json]",
   "       mergestorm memory mode [off|on_request|all] [--json]",
   `  kind is one of ${MEMORY_KINDS.join(", ")}. With --repo a memory is about that repository, otherwise about you.`,
+  `  add and update take ${MEMORY_WRITE_KINDS.join(", ")}. A rule cannot be added or changed here:`,
+  "  the account owner adds or edits it on the Memory page, or states it to Breeze in a chat or in a GitHub comment.",
   "  add refuses text close to a memory you have; update that memory, or add again with --keep-both when they are different things.",
   "  search covers your memories, and with --repo that repository's memories and standing rules too.",
   "  Inside a Breeze chat (MERGESTORM_CHAT_ID), add and search follow that chat's memory setting.",
@@ -137,7 +140,7 @@ export async function cmdMemory(args: string[], deps: MemoryDeps = {}): Promise<
     const flags = parseMemoryFlags(rest, ["repo", "kind", "keep-both"]);
     const text = flags.positional.join(" ").trim();
     if (!text) throw usage("add needs the text to remember");
-    if (!flags.kind) throw usage(`add needs --kind (${MEMORY_KINDS.join(", ")})`);
+    if (!flags.kind) throw usage(`add needs --kind (${MEMORY_WRITE_KINDS.join(", ")})`);
     const saved = await api.saveMemory({ text, kind: flags.kind, ...(flags.repo ? { repo: flags.repo } : {}), chatId, ...(flags.keepBoth ? { keepBoth: true } : {}) }, await config());
     emit(flags.json, saved, () => [saved.merged ? `Memory ${saved.id} already says this.` : `Saved to memory as ${saved.id}.`]);
     return;

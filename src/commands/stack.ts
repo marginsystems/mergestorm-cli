@@ -137,7 +137,7 @@ const STACK_USAGE = `usage:
   mergestorm stack wait <stack-id> [--json] [--timeout <s>]
     --json writes exactly one JSON document to stdout. The timeout or error notice goes to stderr
     (exit 5 on timeout), so do not merge the streams (2>&1) before parsing stdout.
-  mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--json]
+  mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--queue-stalled-seen <iso>] [--json]
     Loops stack wait with the cursor and stays silent while the stack is waiting or in progress.
     Prints one MS-WATCH ATTENTION line and exits 3 on attention or on reads that keep failing (a permanent
     error twice, or 15 minutes with no stack read: timeouts, 5xx and rate limits, which it retries with backoff).
@@ -151,6 +151,9 @@ const STACK_USAGE = `usage:
     An ATTENTION line for the "CI pending for 45m" reminder ends with restart="mg stack watch <id> --ci-pending-seen <iso>":
     restart with that command to leave a healthy pending check running; the reminder comes back after another 45 minutes
     of the same wait, and a new head or a new pending period gets its own reminder.
+    An ATTENTION line for "Merge queue stuck" ends with restart="mg stack watch <id> --queue-stalled-seen <iso>":
+    once you have told the human, restart with that command so the same stall is reported again only after another
+    45 minutes; a new stall (the queue moved and stuck again) is reported at once.
     --json writes exactly one JSON document to stdout and sends the MS-WATCH lines to stderr.
   mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review on|off|default] [--auto-patch on|off|default] [--auto-resolve-conflicts on|off|default] [--auto-fix-ci on|off|default] [--json]
   mergestorm stack adopt <owner/repo>#<pr> [--auto-land on|off] [--auto-review on|off] [--auto-patch on|off] [--auto-resolve-conflicts on|off] [--auto-fix-ci on|off] [--json]
@@ -1740,7 +1743,7 @@ async function startStackWatch(
     signal?: AbortSignal;
   },
 ): Promise<{ stackId: string; result: StackWatchLoopResult }> {
-  const usage = "usage: mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--json]";
+  const usage = "usage: mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <blocker-substring>] [--max <minutes>] [--head <sha>] [--bounce-id <id>] [--after-finished-at <iso>] [--ci-failure-seen <token>] [--ci-pending-seen <iso>] [--queue-stalled-seen <iso>] [--json]";
   const fail = (detail?: string) => new CommandError(detail ? `${usage}\n${detail}` : usage, REVIEW_EXIT.usage, "usage");
   const positional: string[] = [];
   const ignore: string[] = [];
@@ -1751,6 +1754,7 @@ async function startStackWatch(
   let afterFinishedAt: string | undefined;
   let ciFailureSeen: string | undefined;
   let ciPendingSeenAt: string | undefined;
+  let queueStalledSeenAt: string | undefined;
   let json = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -1786,6 +1790,10 @@ async function startStackWatch(
       const raw = value();
       if (Number.isNaN(Date.parse(raw))) throw fail("--ci-pending-seen must be an ISO timestamp");
       ciPendingSeenAt = new Date(raw).toISOString();
+    } else if (flag === "--queue-stalled-seen") {
+      const raw = value();
+      if (Number.isNaN(Date.parse(raw))) throw fail("--queue-stalled-seen must be an ISO timestamp");
+      queueStalledSeenAt = new Date(raw).toISOString();
     } else if (arg.startsWith("-")) throw fail();
     else positional.push(arg);
   }
@@ -1798,13 +1806,14 @@ async function startStackWatch(
     json,
     signal: deps.signal,
     ...(maxMinutes !== undefined ? { maxMs: maxMinutes * 60_000 } : {}),
-    ...(head || bounceId || afterFinishedAt || ciFailureSeen || ciPendingSeenAt ? { cursor: {
+    ...(head || bounceId || afterFinishedAt || ciFailureSeen || ciPendingSeenAt || queueStalledSeenAt ? { cursor: {
       stackId: stackId.trim().toLowerCase(),
       enrolledHeadSha: head ? head.toLowerCase() : null,
       ...(bounceId ? { bounceId } : {}),
       ...(afterFinishedAt ? { afterFinishedAt } : {}),
       ...(ciFailureSeen ? { ciFailureSeen } : {}),
       ...(ciPendingSeenAt ? { ciPendingSeenAt } : {}),
+      ...(queueStalledSeenAt ? { queueStalledSeenAt } : {}),
     } } : {}),
   });
   return { stackId, result };
@@ -1825,7 +1834,7 @@ export async function cmdStackWatch(
     started = await startStackWatch(args, deps);
   } catch (err) {
     const valueFlags = new Set(["--until", "--ignore", "--max", "--head", "--bounce-id", "--after-finished-at", "--ci-failure-seen",
-      "--ci-pending-seen"]);
+      "--ci-pending-seen", "--queue-stalled-seen"]);
     const json = args.includes("--json");
     const marker = deps.writeMarker ?? (json ? console.error : console.log);
     const stackId = args.find((arg, i) => UUID_RE.test(arg.trim()) && !valueFlags.has(args[i - 1]))?.trim() ?? "none";

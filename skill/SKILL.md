@@ -1,6 +1,6 @@
 ---
 name: mergestorm-review
-description: Review a local branch with Mergestorm Vortex, alone or in swarm mode across several models, before opening a PR, then apply the findings yourself.
+description: Review a local branch with Mergestorm Vortex, with Swarm mode on or off, before opening a PR, then apply the findings yourself.
 ---
 
 # Mergestorm review
@@ -61,11 +61,10 @@ Ignored bot authors live in Settings → Vortex ("Ignore bot PR authors"), not A
 
 Default: omit `swarm` (the account's saved swarm mode).
 
-- `swarm: "off"`: Claude alone, 1 credit. Use it for tiny diffs or docs-only changes.
-- `swarm: "normal"`: Claude and OpenAI, every finding posted with duplicates merged, 2 credits.
-- `swarm: "max"`: Claude and OpenAI across three models, all Blockers and Important findings, including those reported by one model, and Informational findings reported by two or more models when all three models reviewed the path; a single-model Decision required note is kept, and a path fewer than three models reviewed posts every finding, 3 credits. Use it only when the user asks for the strongest pass.
+- `swarm: "off"`: Swarm off (standard review). Use it for tiny diffs or docs-only changes.
+- `swarm: "max"`: Swarm on for deeper first-pass coverage. Use it only when the user asks for the strongest pass.
 - Swarm needs an active paid plan; without one the review runs as `off`.
-- `router` and `specialists` are ignored: Vortex specialists were replaced by swarm mode. The Seam and Governance specialists are account toggles in Agents settings and do not run on local reviews.
+- `router` and `specialists` are deprecated and ignored; use `swarm` instead.
 
 ## Submit
 

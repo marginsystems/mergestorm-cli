@@ -127,7 +127,8 @@ test("cmdStatus pretty prints the swarm, run specialists and credits", async () 
   assert.equal(captured.error, null);
   const text = captured.stdout.join("\n");
   assert.match(text, /Status:\s+completed/);
-  assert.match(text, /Swarm:\s+normal \(claude-haiku-5-5, gpt-6-luna\)/);
+  assert.match(text, /Swarm:\s+on$/m);
+  assert.doesNotMatch(text, /claude-haiku|gpt-6-luna/);
   assert.match(text, /Specialists: security, tests/);
   assert.doesNotMatch(text, /Router|Requested/);
   assert.match(text, /Credits:\s+1 standard/);

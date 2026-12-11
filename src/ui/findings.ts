@@ -8,20 +8,25 @@ export type ReviewFindings = {
     body: string;
     title?: string;
     specialist?: string;
+    ownerDecision?: { text?: string };
   }[];
   off_diff?: {
     path?: string;
     line?: number;
     severity: string;
     body: string;
+    ownerDecision?: { text?: string };
   }[];
   offDiff?: {
     path?: string;
     line?: number;
     severity: string;
     body: string;
+    ownerDecision?: { text?: string };
   }[];
 };
+
+const HELD_BACK_SUFFIX = " (held back: owner decision)";
 
 export type RenderFindingsOptions = {
   /** When true and both lists are empty, print the empty message. */
@@ -38,12 +43,12 @@ export function formatFindingsLines(
   for (const c of inline) {
     const lane = c.specialist ? `[${c.specialist}]` : "";
     lines.push(
-      `[${c.severity}]${lane} ${c.path}:${c.line}${c.title ? ` — ${c.title}` : ""}`,
+      `[${c.severity}]${lane} ${c.path}:${c.line}${c.title ? ` — ${c.title}` : ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
     );
     lines.push(c.body);
   }
   for (const c of off) {
-    lines.push(`[${c.severity}] off-diff ${c.path ?? ""}`);
+    lines.push(`[${c.severity}] off-diff ${c.path ?? ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`);
     lines.push(c.body);
   }
   if (opts.emptyMessage && inline.length === 0 && off.length === 0) {

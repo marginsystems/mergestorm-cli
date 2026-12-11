@@ -106,3 +106,11 @@ test("dispatchCommand runs a command as the --account named anywhere in its args
   );
   assert.equal((await loadConfig()).account, "a");
 });
+
+test("the memory usage offers every kind but rule for add and says where a rule comes from", () => {
+  const usage = findCommand("memory")?.usage ?? [];
+  const add = usage.find((line) => line.startsWith("mergestorm memory add")) ?? "";
+  assert.match(add, /--kind style\|preference\|fact\|project\|workflow /);
+  assert.doesNotMatch(add, /rule/);
+  assert.match(usage.join("\n"), /A rule cannot be added or changed here: the account owner adds or edits it on the Memory page,\n {2}or states it to Breeze/);
+});

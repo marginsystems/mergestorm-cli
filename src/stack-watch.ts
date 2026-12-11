@@ -46,6 +46,7 @@ export type StackWatchCursor = {
   readonly bounceId?: string | null;
   readonly ciFailureSeen?: string | null;
   readonly ciPendingSeenAt?: string | null;
+  readonly queueStalledSeenAt?: string | null;
 };
 
 export type StackWatchEnvelope = {
@@ -236,7 +237,7 @@ export async function pollStackWatch(
       if (kept !== cursor.ciFailureSeen) cursor = Object.freeze({ ...cursor, ciFailureSeen: kept });
     }
     const { attention, held: named, issues, currentCandidate, bounce, busy, agents, repair, landGatePending, queueWait, ciFailure,
-      ciPendingReminder } =
+      ciPendingReminder, queueStalledReported } =
       stackBlockers(stack, entries, cursor, readAt);
     readSnapshot = true;
     if (bounce) cursor = Object.freeze({ ...cursor, bounceId: bounce.id,
@@ -244,6 +245,7 @@ export async function pollStackWatch(
     if (ciFailure) cursor = Object.freeze({ ...cursor,
       ciFailureSeen: encodeCiFailureSeen({ ...ciFailure, seenAt: new Date(readAt).toISOString() }) });
     if (ciPendingReminder) cursor = Object.freeze({ ...cursor, ciPendingSeenAt: new Date(readAt).toISOString() });
+    if (queueStalledReported) cursor = Object.freeze({ ...cursor, queueStalledSeenAt: new Date(readAt).toISOString() });
     const held = busy[0];
     const shown = attention ?? named;
     const waitingNamed = attention ? null : named;

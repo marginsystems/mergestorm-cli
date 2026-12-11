@@ -45,7 +45,7 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     const r = runCli(["--help"]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /Usage:/);
-    assert.match(r.stdout, /--swarm off\|normal\|max/);
+    assert.match(r.stdout, /--swarm on\|off/);
     assert.doesNotMatch(r.stdout, /--router|--specialists/);
     assert.match(r.stdout, /mergestorm queue add/);
     assert.match(r.stdout, /stack wait <stack-id>/);

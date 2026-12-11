@@ -86,7 +86,8 @@ function stackWatchAttentionKey(envelope: Pick<StackWatchEnvelope, "prNumber" | 
 }
 
 function stackWatchAttentionLine(envelope: StackWatchEnvelope): string {
-  const restart = envelope.cursor.bounceId || envelope.cursor.ciFailureSeen || envelope.cursor.ciPendingSeenAt
+  const restart = envelope.cursor.bounceId || envelope.cursor.ciFailureSeen || envelope.cursor.ciPendingSeenAt ||
+    envelope.cursor.queueStalledSeenAt
     ? ` restart=${JSON.stringify(stackWatchBackgroundCommand(envelope.stackId, envelope.cursor))}` : "";
   return `${STACK_WATCH_MARKER} ATTENTION pr=${envelope.prNumber ?? "none"} head=${envelope.headSha ?? "none"} blocker=${JSON.stringify(envelope.blocker ?? "")} repair=${envelope.repair?.kind ?? "none"}${restart}`;
 }

@@ -855,6 +855,15 @@ test("dismissThreadsLine reports resolved, failed and missing review threads", (
     }),
     "GitHub threads: 2 of 4 resolved. Could not resolve 3; run the same dismissal again to retry. No thread found for 4.",
   );
+  assert.equal(
+    dismissThreadsLine({
+      threads: [
+        { finding_id: "5", state: "refused" },
+        { finding_id: "6", state: "refused" },
+      ],
+    }),
+    "GitHub threads: 0 of 2 resolved. Mergestorm cannot resolve threads on this repository; resolve 5, 6 on GitHub. The dismissal is recorded.",
+  );
 });
 
 test("apiFetch names the Breeze chat from MERGESTORM_CHAT_ID, unless the config ignores the environment", async () => {

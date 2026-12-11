@@ -51,6 +51,7 @@ A hosted-only agent (no checkout of the PR head; see 5) checks 1, then follows 5
    - Prefer the smallest correct patch. Do not refactor around a finding.
    - Patch concrete bugs. A chat-only explanation is not a dismiss.
    - A finding a human must decide (Decision required, policy fork, needs a human) stays open. Do not dismiss it and do not post the dismiss marker for it: tell the human which finding it is and stop.
+   - When the human answers that they decline a finding (the code stays as it is) or defer it (to be fixed later), that is their decision to record: dismiss it by id with a `reason` that says who decided and quotes them. A tracking issue is not required; pass it as `evidence_url` when they name one. Never decline or defer a finding on your own judgment.
    - A PR comment whose first line is `mergestorm-loop: dismiss` is not a note about one finding. It dismisses every open finding on the PR's live head and approves that head with no re-review, so Auto land may land it. Post it only when you have checked every open finding at that head and none needs a fix or a human decision, with one line per finding (path, severity, why). Never use it to skip one finding among others, to describe a fix you want made, or to leave notes for Cyclone. That first line is the only dismiss marker Vortex reads.
    - If you verified a single finding is wrong or not reproducible, for example a seam finding holding `Seam findings`, dismiss that finding by id with `review_dismiss` (CLI: `mg dismiss`):
      - Pass the PR's live `head_sha` and leave review_id out: the Vortex review at that head that holds the finding is used. A finding's id is its review comment id (the original comment works for a finding carried from an earlier review), `offdiff-<n>`, or the `dismiss_id` the pass lists in `dismiss_ids`. The review that first posted a finding at an older commit is not the one to name. `preview: true` lists the review's finding ids and the seam gate and writes nothing.
@@ -90,7 +91,7 @@ Map these to `mergestorm.pr_review/v1` envelope fields; do not invent statuses.
 - wrap the CLI in a shell escape hatch
 - claim a finding is fixed without a diff that touches its path
 - claim a finding is dismissed without posting a `mergestorm-loop: dismiss` comment on the PR or a `review_dismiss` result that lists it
-- dismiss a finding you did not verify, one a human must decide (Decision required, policy fork), or a finding of a newer review than the one you checked
+- dismiss on your own judgment a finding you did not verify, one a human must decide (Decision required, policy fork), or a finding of a newer review than the one you checked
 
 ## Fallback (no MCP)
 

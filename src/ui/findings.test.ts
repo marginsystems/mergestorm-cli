@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderFindings } from "./findings.js";
+import { formatFindingsLines, renderFindings } from "./findings.js";
 
 test("renderFindings prints inline and camelCase offDiff", () => {
   const lines: string[] = [];
@@ -29,6 +29,27 @@ test("renderFindings prints inline and camelCase offDiff", () => {
   } finally {
     console.log = original;
   }
+});
+
+test("formatFindingsLines says when a finding was held back by an owner decision and leaves other lines as they were", () => {
+  const lines = formatFindingsLines({
+    inline: [
+      { path: "a.ts", line: 9, severity: "info", title: "Slow polling", body: "Polling every 5s is slow", ownerDecision: { text: "The 5s polling interval is deliberate." } },
+      { path: "a.ts", line: 20, severity: "info", title: "Rename", body: "Rename this" },
+      { path: "a.ts", line: 30, severity: "info", body: "No title", ownerDecision: {} },
+    ],
+    offDiff: [
+      { path: "c.ts", severity: "info", body: "Retries are unbounded", ownerDecision: {} },
+      { path: "d.ts", severity: "info", body: "docs" },
+    ],
+  });
+  assert.deepEqual(lines.filter((line) => line.startsWith("[")), [
+    "[info] a.ts:9 — Slow polling (held back: owner decision)",
+    "[info] a.ts:20 — Rename",
+    "[info] a.ts:30 (held back: owner decision)",
+    "[info] off-diff c.ts (held back: owner decision)",
+    "[info] off-diff d.ts",
+  ]);
 });
 
 test("renderFindings prefers off_diff over offDiff and honors emptyMessage", () => {

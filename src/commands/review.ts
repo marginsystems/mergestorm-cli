@@ -40,15 +40,16 @@ export {
   isTransientReviewPollStatus,
 };
 
-export const VORTEX_SWARM_MODES = ["off", "normal", "max"] as const;
-type VortexSwarmMode = (typeof VORTEX_SWARM_MODES)[number];
+type VortexSwarmMode = "off" | "max";
 
-function isVortexSwarmMode(value: unknown): value is VortexSwarmMode {
-  return typeof value === "string" && (VORTEX_SWARM_MODES as readonly string[]).includes(value);
+export const SWARM_FLAG_MODES: Readonly<Record<string, VortexSwarmMode>> = { off: "off", on: "max", normal: "max", max: "max" };
+
+function swarmFlagMode(value: string): VortexSwarmMode | undefined {
+  return Object.hasOwn(SWARM_FLAG_MODES, value) ? SWARM_FLAG_MODES[value] : undefined;
 }
 
 export const RETIRED_FLEET_FLAGS_NOTICE =
-  "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm off|normal|max).";
+  "--router and --specialists are no longer used: Vortex specialists were replaced by swarm mode (--swarm on|off).";
 
 /**
  * Diff base when the user omits args[0]. Prefers origin/HEAD / main / master
@@ -70,7 +71,7 @@ export type ParsedReviewArgs = {
 };
 
 const REVIEW_USAGE =
-  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--swarm off|normal|max] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
+  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--swarm on|off] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
   "Uploads over 1 MB / 1_000_000 are rejected with HTTP 413 and do not create a job.";
 
 function usageError(message = REVIEW_USAGE): CommandError {
@@ -129,10 +130,11 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
     if (a === "--swarm" || a.startsWith("--swarm=")) {
       const taken = takeFlagValue(args, i, "swarm");
       i = taken.i;
-      if (!isVortexSwarmMode(taken.value)) {
-        throw usageError("--swarm must be off, normal or max");
+      const mode = swarmFlagMode(taken.value);
+      if (!mode) {
+        throw usageError("--swarm must be on or off");
       }
-      swarm = taken.value;
+      swarm = mode;
       continue;
     }
     if (a === "--router" || a === "--specialists") {
@@ -317,7 +319,7 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     progress(
       `Submitting review (${Buffer.byteLength(input.diff, "utf8")} byte diff, ${input.files.length} file(s))…`,
     );
-    if (parsed.swarm) progress(`Swarm: ${parsed.swarm}`);
+    if (parsed.swarm) progress(`Swarm: ${parsed.swarm === "off" ? "off" : "on"}`);
 
     let submitted: { status: number; row: ReviewJobRow; retryAfterSeconds?: number };
     try {
