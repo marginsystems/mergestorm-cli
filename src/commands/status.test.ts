@@ -20,7 +20,7 @@ const completedRow: ReviewJobRow = {
   specialists_requested: [],
   specialists_run: ["security", "tests"],
   swarm_mode: "normal",
-  swarm_models: ["claude-haiku-5-5", "gpt-6-luna"],
+  swarm_models: ["model-a", "model-b"],
   credits: { standard: 1 },
   findings: { inline: [], off_diff: [], specialists_run: ["security", "tests"] },
 };
@@ -128,7 +128,7 @@ test("cmdStatus pretty prints the swarm, run specialists and credits", async () 
   const text = captured.stdout.join("\n");
   assert.match(text, /Status:\s+completed/);
   assert.match(text, /Swarm:\s+on$/m);
-  assert.doesNotMatch(text, /claude-haiku|gpt-6-luna/);
+  assert.doesNotMatch(text, /model-a|model-b/);
   assert.match(text, /Specialists: security, tests/);
   assert.doesNotMatch(text, /Router|Requested/);
   assert.match(text, /Credits:\s+1 standard/);

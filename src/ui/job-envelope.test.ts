@@ -7,10 +7,10 @@ test("toReviewJobEnvelope carries swarm mode and models and keeps the retired ro
     job_id: "job_swarm",
     status: "completed",
     swarm_mode: "max",
-    swarm_models: ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4"],
+    swarm_models: ["model-a", "model-b", "model-c"],
   });
   assert.equal(envelope.swarm_mode, "max");
-  assert.deepEqual(envelope.swarm_models, ["claude-haiku-5-5", "gpt-6-luna", "deepseek-v4"]);
+  assert.deepEqual(envelope.swarm_models, ["model-a", "model-b", "model-c"]);
   assert.equal(envelope.router_mode, null);
   assert.deepEqual(envelope.specialists_requested, []);
 });
@@ -23,11 +23,11 @@ test("toReviewJobEnvelope falls back to the requested swarm mode before the API 
 
 test("swarmLabel shows Swarm as on or off without model names", () => {
   assert.equal(
-    swarmLabel({ swarm_mode: "normal", swarm_models: ["claude-haiku-5-5", "gpt-6-luna"] }),
+    swarmLabel({ swarm_mode: "normal", swarm_models: ["model-a", "model-b"] }),
     "on",
   );
   assert.equal(swarmLabel({ swarm_mode: "max", swarm_models: [] }), "on");
   assert.equal(swarmLabel({ swarm_mode: "off", swarm_models: [] }), "off");
-  assert.equal(swarmLabel({ swarm_mode: null, swarm_models: ["claude-haiku-5-5", "gpt-6-luna"] }), null);
+  assert.equal(swarmLabel({ swarm_mode: null, swarm_models: ["model-a", "model-b"] }), null);
   assert.equal(swarmLabel({ swarm_mode: null, swarm_models: [] }), null);
 });

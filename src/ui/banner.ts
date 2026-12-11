@@ -83,8 +83,7 @@ const WHATS_NEW: Record<string, string[]> = {
     "README: verify public git SHA + npm integrity (build from mergestorm-cli)",
   ],
   "0.3.12": [
-    "review --router off|standard|max|manual (same smart router as Agents)",
-    "review --specialists security,frontend,… to pin or invoke lanes",
+    "review --router and --specialists options (since retired)",
   ],
   "0.3.14": [
     "Status / Usage / Jobs tabs (open with usage)",
@@ -269,6 +268,9 @@ const WHATS_NEW: Record<string, string[]> = {
   ],
   "0.3.76": [
     "Watch: slow merge queue batches wait",
+  ],
+  "0.3.77": [
+    "Review uploads files from the head commit",
   ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",

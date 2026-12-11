@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -88,6 +88,100 @@ test("collectChangedFiles warns when a path is unreadable", async () => {
     );
   } finally {
     console.warn = original;
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+async function featureBranchRepo(prefix: string): Promise<{ root: string; repo: string }> {
+  const f = await committedRepo(prefix);
+  execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: f.repo });
+  await writeFile(path.join(f.repo, "README.md"), "feature readme\n");
+  await mkdir(path.join(f.repo, "src"));
+  await writeFile(path.join(f.repo, "src", "new.ts"), "export const added = true;\n");
+  await symlink("README.md", path.join(f.repo, "readme-link"));
+  execFileSync("git", ["add", "README.md", "src/new.ts", "readme-link"], { cwd: f.repo });
+  execFileSync("git", ["commit", "-qm", "feature"], { cwd: f.repo });
+  execFileSync("git", ["checkout", "-q", "main"], { cwd: f.repo });
+  return f;
+}
+
+async function captureWarnings<T>(run: () => Promise<T>): Promise<{ result: T; warnings: string[] }> {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    return { result: await run(), warnings };
+  } finally {
+    console.warn = original;
+  }
+}
+
+test("collectChangedFiles reads head's contents when head is not the checkout", async () => {
+  const f = await featureBranchRepo("mg-git-head-ref-");
+  try {
+    const { result: files, warnings } = await captureWarnings(() =>
+      collectChangedFiles("main", "feature", f.repo),
+    );
+    const byPath = new Map(files.map((file) => [file.path, file.content]));
+    assert.equal(byPath.get("README.md"), "feature readme\n");
+    assert.equal(byPath.get("src/new.ts"), "export const added = true;\n");
+    assert.equal(byPath.has("readme-link"), false);
+    assert.equal(files.length, 2);
+    assert.deepEqual(warnings, []);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("collectChangedFiles reads head's contents from a subdirectory cwd", async () => {
+  const f = await featureBranchRepo("mg-git-head-ref-subdir-");
+  try {
+    const nested = path.join(f.repo, "packages");
+    await mkdir(nested);
+    const files = await collectChangedFiles("main", "feature", nested);
+    const byPath = new Map(files.map((file) => [file.path, file.content]));
+    assert.equal(byPath.get("README.md"), "feature readme\n");
+    assert.equal(byPath.get("src/new.ts"), "export const added = true;\n");
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("collectChangedFiles skips files deleted on head without a warning", async () => {
+  const f = await committedRepo("mg-git-head-ref-deleted-");
+  try {
+    execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: f.repo });
+    execFileSync("git", ["rm", "-q", "README.md"], { cwd: f.repo });
+    await writeFile(path.join(f.repo, "kept.ts"), "export {};\n");
+    execFileSync("git", ["add", "kept.ts"], { cwd: f.repo });
+    execFileSync("git", ["commit", "-qm", "delete readme"], { cwd: f.repo });
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: f.repo });
+
+    const { result: files, warnings } = await captureWarnings(() =>
+      collectChangedFiles("main", "feature", f.repo),
+    );
+    assert.deepEqual(files, [{ path: "kept.ts", content: "export {};\n" }]);
+    assert.deepEqual(warnings, []);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("collectChangedFiles keeps reading the working tree when head is the checkout", async () => {
+  const f = await featureBranchRepo("mg-git-head-checkout-");
+  try {
+    execFileSync("git", ["checkout", "-q", "feature"], { cwd: f.repo });
+    await writeFile(path.join(f.repo, "README.md"), "uncommitted edit\n");
+
+    for (const head of ["HEAD", "feature"]) {
+      const files = await collectChangedFiles("main", head, f.repo);
+      const byPath = new Map(files.map((file) => [file.path, file.content]));
+      assert.equal(byPath.get("README.md"), "uncommitted edit\n", head);
+      assert.equal(byPath.get("src/new.ts"), "export const added = true;\n", head);
+    }
+  } finally {
     await rm(f.root, { recursive: true, force: true });
   }
 });

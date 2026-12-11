@@ -94,10 +94,10 @@ test("formatJobDetailLines shows the swarm and skips it when the job had none", 
     job_id: "job_swarm",
     status: "completed",
     swarm_mode: "normal",
-    swarm_models: ["claude-haiku-5-5", "gpt-6-luna"],
+    swarm_models: ["model-a", "model-b"],
   }).map(stripAnsi);
   assert.ok(swarm.includes("  Swarm    on"));
-  assert.equal(swarm.some((line) => /claude-haiku|gpt-6-luna/.test(line)), false);
+  assert.equal(swarm.some((line) => /model-a|model-b/.test(line)), false);
   const plain = formatJobDetailLines({ job_id: "job_plain", status: "completed", router_mode: null }).map(stripAnsi);
   assert.equal(plain.some((line) => /Swarm|Router|Asked/.test(line)), false);
 });

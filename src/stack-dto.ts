@@ -361,12 +361,6 @@ export type StackLayerDto = {
    * null until first enrich finds any; kept on merged unit members (unlike CI).
    */
   linkedIssues?: StackLinkedIssue[] | null;
-  /**
-   * Specialist lanes Vortex launched on this PR (smart router / Manual).
-   * Fast list and enrich both fill from vortex_pr_review_state (#896 / #915).
-   * Durable after merge — terminal layers keep the last run so Work can grey
-   * the marks on a done-growing unit member instead of dropping them (#1021).
-   */
   specialistsRun?: string[] | null;
   /** Published invocation count per specialist lane. Frontend paint follows separately. */
   specialistRunCounts?: Record<string, number> | null;

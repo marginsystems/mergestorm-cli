@@ -99,27 +99,84 @@ export async function changedNamesInSandbox(
   return kept;
 }
 
+const MAX_UPLOAD_FILES = 40;
+const MAX_UPLOAD_FILE_BYTES = 400_000;
+
+type UploadFile = { path: string; content: string };
+type TreeEntry = { mode: string; type: string; sha: string; size: number };
+
+function resolveCommit(rev: string, cwd: string): string {
+  return git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], cwd).trim();
+}
+
+function warnUnreadable(name: string): void {
+  console.warn(
+    `Warning: could not read ${name} for review upload (resolved from repo root); skipping file contents`,
+  );
+}
+
+async function readWorkingTreeFiles(names: string[], root: string): Promise<UploadFile[]> {
+  const files: UploadFile[] = [];
+  for (const name of names) {
+    const abs = path.join(root, name);
+    try {
+      const st = await stat(abs);
+      if (!st.isFile() || st.size > MAX_UPLOAD_FILE_BYTES) continue;
+      const content = await readFile(abs, "utf8");
+      files.push({ path: name, content });
+    } catch {
+      warnUnreadable(name);
+    }
+  }
+  return files;
+}
+
+function commitTreeEntries(commit: string, names: string[], root: string): Map<string, TreeEntry> {
+  const entries = new Map<string, TreeEntry>();
+  if (names.length === 0) return entries;
+  for (const record of git(["ls-tree", "-z", "-l", commit, "--", ...names], root).split("\0")) {
+    const match = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t(.*)$/s.exec(record);
+    if (!match) continue;
+    const [, mode = "", type = "", sha = "", size = "", name = ""] = match;
+    entries.set(name, { mode, type, sha, size: size === "-" ? Number.NaN : Number(size) });
+  }
+  return entries;
+}
+
+function isUploadableBlob(entry: TreeEntry): boolean {
+  return entry.type === "blob" && entry.mode.startsWith("100") && entry.size <= MAX_UPLOAD_FILE_BYTES;
+}
+
+function readCommitFiles(commit: string, names: string[], root: string): UploadFile[] {
+  let entries: Map<string, TreeEntry>;
+  try {
+    entries = commitTreeEntries(commit, names, root);
+  } catch {
+    names.forEach(warnUnreadable);
+    return [];
+  }
+  const files: UploadFile[] = [];
+  for (const name of names) {
+    const entry = entries.get(name);
+    if (!entry || !isUploadableBlob(entry)) continue;
+    try {
+      files.push({ path: name, content: git(["cat-file", "blob", entry.sha], root) });
+    } catch {
+      warnUnreadable(name);
+    }
+  }
+  return files;
+}
+
 export async function collectChangedFiles(
   base: string,
   head: string,
   cwd = process.cwd(),
   sandboxRoot?: string,
-): Promise<{ path: string; content: string }[]> {
+): Promise<UploadFile[]> {
   const root = repoRoot(cwd);
-  const names = await changedNamesInSandbox(base, head, cwd, sandboxRoot);
-  const files: { path: string; content: string }[] = [];
-  for (const name of names.slice(0, 40)) {
-    const abs = path.join(root, name);
-    try {
-      const st = await stat(abs);
-      if (!st.isFile() || st.size > 400_000) continue;
-      const content = await readFile(abs, "utf8");
-      files.push({ path: name, content });
-    } catch {
-      console.warn(
-        `Warning: could not read ${name} for review upload (resolved from repo root); skipping file contents`,
-      );
-    }
-  }
-  return files;
+  const names = (await changedNamesInSandbox(base, head, cwd, sandboxRoot)).slice(0, MAX_UPLOAD_FILES);
+  const headCommit = resolveCommit(head, root);
+  if (headCommit === resolveCommit("HEAD", root)) return readWorkingTreeFiles(names, root);
+  return readCommitFiles(headCommit, names, root);
 }

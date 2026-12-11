@@ -379,7 +379,7 @@ const CYCLONE_HANDOFF_WORDS: Readonly<Record<string, string>> = {
   ci_actor_gated: "the failing job is skipped on a commit pushed by Cyclone, so a fix from Cyclone would not turn it green",
   ci_rerun_exhausted: "Cyclone already had Surge re-run this check once at this head",
   ci_rerun_unavailable: "the failure looked flaky and Surge could not re-run it",
-  ci_unverified: "Cyclone's static checks did not cover its fix, so it pushed nothing",
+  ci_unverified: "Cyclone could not verify its fix, so it pushed nothing",
   ci_unreadable: "Cyclone could not read the failing checks",
   ci_needs_actions_read: "Cyclone's GitHub App cannot read the Actions logs on this repo",
   ci_fix_held: "Cyclone wrote a CI fix and held it on purpose, so it pushed nothing",
