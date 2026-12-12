@@ -34,6 +34,7 @@ const SETTINGS_BODY = {
   vortex_show_secondary_findings: true,
   vortex_seam_specialist_enabled: true,
   vortex_governance_specialist_enabled: false,
+  vortex_swarm_mode: "off" as const,
   auto_land_default: false,
   auto_land_settle_seconds: 60,
   merge_queue_batch_enabled: false,
@@ -82,6 +83,8 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--vortex-skip-check", "neutral", "--vortex-findings=failure", "--cyclone-fail-check", "neutral"], "patch",
       { vortex_bot_skip_check: "neutral", vortex_findings_check: "failure", cyclone_patch_failure_check: "neutral" }],
     [["--vortex-findings", "success"], "patch", { vortex_findings_check: "success" }],
+    [["--swarm", "on"], "patch", { vortex_swarm_mode: "on" }],
+    [["--swarm=off"], "patch", { vortex_swarm_mode: "off" }],
   ];
   for (const [args, part, expected] of rows) {
     const parsed = parseSettingsArgs(args);
@@ -125,6 +128,8 @@ test("parseSettingsArgs rejects bad values, out-of-range numbers, and unknown or
     [["--vortex-skip-check", "on"], anyUsage],
     [["--cyclone-fail-check"], anyUsage],
     [["--cyclone-fail-check", "success"], anyUsage],
+    [["--swarm", "max"], anyUsage],
+    [["--swarm"], anyUsage],
   ];
   for (const [args, rejects] of rows) assert.throws(() => parseSettingsArgs(args), rejects, args.join(" "));
 });

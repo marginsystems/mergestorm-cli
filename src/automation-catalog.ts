@@ -11,6 +11,7 @@ export const BEARER_SETTINGS = [
   { key: "vortex_show_secondary_findings", flag: "--vortex-secondary-findings", label: "Vortex secondary findings on the PR" },
   { key: "vortex_seam_specialist_enabled", flag: "--vortex-seam", label: "Vortex seam specialist" },
   { key: "vortex_governance_specialist_enabled", flag: "--vortex-governance", label: "Vortex governance specialist" },
+  { key: "vortex_swarm_mode", flag: "--swarm", label: "Swarm mode", kind: "enum", values: ["off", "on"] },
   { key: "issue_review_enabled", flag: "--issue-review", label: "Vortex issue reviews" },
   { key: "issue_auto_review_enabled", flag: "--issue-auto-review", label: "Vortex issue auto review" },
   { key: "auto_land_default", flag: "--auto-land", label: "Auto land (new stacks)" },

@@ -272,6 +272,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.77": [
     "Review uploads files from the head commit",
   ],
+  "0.3.78": [
+    "Settings: --swarm on|off for the account",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

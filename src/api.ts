@@ -420,6 +420,7 @@ export type SettingsResponse = import("./automation-catalog.js").BearerSettingsV
   cyclone_connected: boolean;
   github_connected: boolean;
   stacks_ready?: boolean;
+  vortex_swarm_allowed?: boolean;
 };
 
 export const REPO_SETTINGS_SWITCH_KEYS = [
