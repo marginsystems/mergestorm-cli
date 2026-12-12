@@ -138,11 +138,6 @@ export async function runStackWatch(
   let cursor = opts.cursor;
   let failures = 0;
   let permanentFailures = 0;
-  const seenPrs = new Set<number>();
-  const notePrs = (envelope: StackWatchEnvelope) => {
-    if (envelope.prNumber) seenPrs.add(envelope.prNumber);
-    if (envelope.currentCandidate?.prNumber) seenPrs.add(envelope.currentCandidate.prNumber);
-  };
   let transientSince: number | null = null;
   const ignoredKeys = new Map<string, string>();
   let reportedKey: string | null = null;
@@ -193,12 +188,7 @@ export async function runStackWatch(
         return unconfirmed(failureMessage);
       }
     }
-    const enrolledHead = envelope.cursor?.enrolledHeadSha ?? null;
-    const ours = Boolean(entry) && (
-      entry!.landedPrNumbers.some((pr) => seenPrs.has(pr)) ||
-      (enrolledHead !== null && entry!.verifyHeadSha === enrolledHead)
-    );
-    if (!entry || !ours) return envelope;
+    if (!entry || entry.landedPrNumbers.length === 0) return envelope;
     return { ...envelope, watch: { ...envelope.watch, reason: "landed", message: `This stack is landed (merge queue landed #${entry.landedPrNumbers.join(", #")}). The watch is done; stop calling stack_wait for it.` } };
   };
   const finished = async (seen: StackWatchEnvelope): Promise<StackWatchLoopResult> => {
@@ -254,7 +244,6 @@ export async function runStackWatch(
       } catch (err) {
         if (isAbort(err, opts.signal)) throw err;
         if (err instanceof StackWatchTimeoutError) {
-          notePrs(err.lastEnvelope);
           cursor = err.lastEnvelope.cursor;
           failures = 0;
           permanentFailures = 0;
@@ -266,7 +255,6 @@ export async function runStackWatch(
           continue;
         }
         if (err instanceof StackWatchError && err.lastEnvelope.watch.done) {
-          notePrs(err.lastEnvelope);
           return await finished(err.lastEnvelope);
         }
         if (err instanceof StackWatchError && err.lastEnvelope.status === "rate_limited") {
@@ -285,7 +273,6 @@ export async function runStackWatch(
         continue;
       }
       cursor = envelope.cursor;
-      notePrs(envelope);
       if (envelope.watch.done) {
         return await finished(envelope);
       }

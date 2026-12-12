@@ -252,11 +252,12 @@ test("stack watch confirms a landing when the stack is gone but its merge queue 
   assert.equal(lines[1], `MS-WATCH LANDED stack=${stackId} reason=landed`);
 });
 
-test("stack watch confirms only a landed entry for a PR it saw, and names a failed confirmation", async () => {
+test("stack watch confirms a landed entry only when it names a landed PR, and names a failed confirmation", async () => {
   for (const [readLanded, expectedOutcome, expectedReason] of [
     [async () => null, "attention", "not_found"],
     [async () => ({ state: "landed", finishedAt: "1969-12-31T23:00:00Z", landedPrNumbers: [12] }) as never, "landed", "landed"],
-    [async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [1] }) as never, "attention", "not_found"],
+    [async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [1] }) as never, "landed", "landed"],
+    [async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [], verifyHeadSha: headA }) as never, "attention", "not_found"],
     [async () => { throw new Error("queue read failed"); }, "attention", "landing_unconfirmed"],
   ] as const) {
     const { run, lines } = harness([envelope({}, "not_found")], { readLanded });
@@ -269,22 +270,29 @@ test("stack watch confirms only a landed entry for a PR it saw, and names a fail
   }
 });
 
-test("stack watch confirms a landing by the enrolled head when the stack vanished within its first slice", async () => {
-  const gone = envelope({ prNumber: null, headSha: null, cursor: { stackId, enrolledHeadSha: headA } }, "not_found");
-  for (const [verifyHeadSha, expected] of [[headA, "landed"], [headB, "attention"]] as const) {
-    const { run } = harness([new StackWatchError("Stack not found or not owned by the current user", gone)], {
-      readLanded: async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [99], verifyHeadSha }) as never,
+for (const [scenario, enrolledHeadSha, verifyHeadSha] of [
+  ["its head never moved", headA, headA],
+  ["its head moved after the watch started", headA, headB],
+  ["the stack was gone before the watch started", null, headB],
+] as const) {
+  test(`stack watch confirms a landing within its first slice when ${scenario}`, async () => {
+    const gone = envelope({ prNumber: null, headSha: null, cursor: { stackId, enrolledHeadSha } }, "not_found");
+    const { run, lines } = harness([new StackWatchError("Stack not found or not owned by the current user", gone)], {
+      readLanded: async () => ({ state: "landed", finishedAt: "2026-12-12T13:02:13Z", landedPrNumbers: [4], verifyHeadSha }) as never,
     });
-    assert.equal((await run).outcome, expected);
-  }
-});
+    const result = await run;
+    assert.equal(result.outcome, "landed");
+    assert.equal(result.exitCode, STACK_WATCH_EXIT.landed);
+    assert.equal(lines.at(-1), `MS-WATCH LANDED stack=${stackId} reason=landed`);
+  });
+}
 
-test("stack watch remembers a PR from an earlier slice when the stack is later gone", async () => {
+test("stack watch confirms a landing by the land PR when it only saw a layer PR", async () => {
   const { run, lines } = harness([
     new StackWatchTimeoutError(envelope({ prNumber: 77 })),
     envelope({ prNumber: null }, "not_found"),
   ], {
-    readLanded: async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [77] }) as never,
+    readLanded: async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [80], verifyHeadSha: headB }) as never,
   });
   const result = await run;
   assert.equal(result.outcome, "landed");
@@ -623,8 +631,8 @@ for (const terminalAsError of [false, true]) {
   });
 }
 
-for (const entry of [null, { state: "landed", landedPrNumbers: [99], verifyHeadSha: headB }]) {
-  test(`recovered landing confirmation rejects ${entry ? "unrelated" : "missing"} evidence`, async () => {
+for (const entry of [null, { state: "landed", landedPrNumbers: [], verifyHeadSha: headA }]) {
+  test(`recovered landing confirmation rejects ${entry ? "an entry with no landed PR" : "a missing entry"}`, async () => {
     let reads = 0;
     const { run, lines } = harness([envelope({}, "not_found")], {
       readLanded: async () => {
