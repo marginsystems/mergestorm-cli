@@ -250,7 +250,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--cyclone-skip-ci on|off]",
       "  [--cyclone-patch-unverified on|off]  Patch languages we cannot typecheck",
       "  [--vortex-seam on|off] [--vortex-skip-all-clear on|off]",
-      "  [--swarm on|off]  Run the account's pull request reviews in Swarm mode (paid plans; charged by usage)",
+      "  [--swarm on|off]  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain; charged by usage)",
       "  [--vortex-secondary-findings on|off]  Swarm lists its lower-confidence findings in the review; off shows only the count",
       "  [--issue-review on|off]  Account default for Vortex issue reviews; --repo overrides it per repository",
       "  [--auto-land on|off]  Auto land default for new stacks",

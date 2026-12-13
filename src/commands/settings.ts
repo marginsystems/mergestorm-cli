@@ -273,9 +273,11 @@ export function parseSettingsArgs(rawArgs: string[]): SettingsArgs {
 
 /** Static printout includes the Config toggles plus enum and login settings. */
 export function formatSettingsLines(settings: SettingsResponse): string[] {
+  const configRows = buildConfigRows(settings);
+  const shown = new Set(configRows.map((row) => row.key));
   const rows = [
-    ...buildConfigRows(settings),
-    ...BEARER_SETTINGS.filter((row) => "kind" in row).map((row) => ({
+    ...configRows,
+    ...BEARER_SETTINGS.filter((row) => "kind" in row && !shown.has(row.key)).map((row) => ({
       ...row, writable: true, value: settings[row.key],
     })),
   ];
@@ -294,7 +296,8 @@ export function formatSettingsLines(settings: SettingsResponse): string[] {
         ? "on"
         : "off"
       : readOnlyRowWords(row as TabsConfigRow);
-    return `  ${row.label.padEnd(labelWidth + 2)}${value}`;
+    const note = "note" in row && row.note ? `  (${row.note})` : "";
+    return `  ${row.label.padEnd(labelWidth + 2)}${value}${note}`;
   });
 }
 

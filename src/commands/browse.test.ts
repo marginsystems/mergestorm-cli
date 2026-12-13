@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { buildStatusTabLines, formatJobDetailLines, openTabsBrowser } from "./browse.js";
+import { SWARM_NOT_ALLOWED_NOTE, buildConfigRows, buildStatusTabLines, configTogglePatch, formatJobDetailLines, openTabsBrowser } from "./browse.js";
+import type { SettingsResponse } from "../api.js";
 
 const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
 const stripAnsi = (s: string): string => s.replace(STRIP_ANSI, "");
@@ -100,4 +101,31 @@ test("formatJobDetailLines shows the swarm and skips it when the job had none", 
   assert.equal(swarm.some((line) => /model-a|model-b/.test(line)), false);
   const plain = formatJobDetailLines({ job_id: "job_plain", status: "completed", router_mode: null }).map(stripAnsi);
   assert.equal(plain.some((line) => /Swarm|Router|Asked/.test(line)), false);
+});
+
+const CONFIG_SETTINGS = { vortex_swarm_mode: "off", vortex_governance_specialist_enabled: false, cyclone_connected: false, github_connected: true } as unknown as SettingsResponse;
+
+test("buildConfigRows shows Swarm mode as an on/off row after the Governance specialist, once", () => {
+  const rows = buildConfigRows(CONFIG_SETTINGS);
+  const keys = rows.map((row) => row.key);
+  assert.equal(keys.filter((key) => key === "vortex_swarm_mode").length, 1);
+  assert.equal(keys.indexOf("vortex_swarm_mode"), keys.indexOf("vortex_governance_specialist_enabled") + 1);
+  assert.deepEqual(rows.find((row) => row.key === "vortex_swarm_mode"), { key: "vortex_swarm_mode", label: "Swarm mode", value: false, writable: true });
+  const on = buildConfigRows({ ...CONFIG_SETTINGS, vortex_swarm_mode: "on", vortex_swarm_allowed: true });
+  assert.deepEqual(on.find((row) => row.key === "vortex_swarm_mode"), { key: "vortex_swarm_mode", label: "Swarm mode", value: true, writable: true });
+  assert.equal(keys.includes("auto_land_settle_seconds"), false);
+});
+
+test("buildConfigRows says so on the Swarm row when the plan does not allow Swarm", () => {
+  const refused = buildConfigRows({ ...CONFIG_SETTINGS, vortex_swarm_allowed: false });
+  assert.deepEqual(refused.find((row) => row.key === "vortex_swarm_mode"), { key: "vortex_swarm_mode", label: "Swarm mode", value: false, writable: true, note: SWARM_NOT_ALLOWED_NOTE });
+  assert.equal(SWARM_NOT_ALLOWED_NOTE, "needs a paid plan, or pack credits that remain");
+  assert.equal(refused.filter((row) => row.note !== undefined).length, 1);
+});
+
+test("configTogglePatch sends Swarm mode as on or off and every other row as its boolean", () => {
+  assert.deepEqual(configTogglePatch("vortex_swarm_mode", true), { vortex_swarm_mode: "on" });
+  assert.deepEqual(configTogglePatch("vortex_swarm_mode", false), { vortex_swarm_mode: "off" });
+  assert.deepEqual(configTogglePatch("auto_review_enabled", true), { auto_review_enabled: true });
+  assert.deepEqual(configTogglePatch("auto_patch_enabled", false), { auto_patch_enabled: false });
 });

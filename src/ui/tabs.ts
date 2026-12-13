@@ -41,6 +41,7 @@ export type TabsConfigRow = {
   value: boolean;
   writable: boolean;
   readOnlyWords?: { on: string; off: string };
+  note?: string;
 };
 
 export function readOnlyRowWords(row: TabsConfigRow): string {
@@ -320,10 +321,11 @@ function configBody(
           ? ansi.brightGreen(value)
           : ansi.dim(value)
         : ansi.dim(value);
+    const note = row.note ? `  (${row.note})` : "";
     const line = `  ${color && selected ? ansi.brightGreen(marker) : marker} ${padVisible(
       row.label,
       labelWidth + 2,
-    )}${paintedValue}`;
+    )}${paintedValue}${color ? ansi.dim(note) : note}`;
     const clipped = visibleWidth(line) > width ? padVisible(line, width) : line;
     lines.push(color && selected ? ansi.invert(clipped) : clipped);
   }

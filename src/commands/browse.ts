@@ -9,7 +9,7 @@ import {
   type SettingsPatch,
   type SettingsResponse,
 } from "../api.js";
-import { BEARER_BOOLEAN_SETTINGS_KEYS, BEARER_SETTINGS_LABELS } from "../automation-catalog.js";
+import { BEARER_SETTINGS, BEARER_SETTINGS_LABELS } from "../automation-catalog.js";
 import { apiBase, keyDisplay, loadConfig, resolveApiKey, settleAccountName } from "../config.js";
 import { CommandError } from "../errors.js";
 import { ansi } from "../ui/ansi.js";
@@ -158,16 +158,33 @@ const STACKS_READY_WORDS = {
   off: "not ready (install Mergestorm Surge)",
 } as const;
 
+export const SWARM_MODE_KEY = "vortex_swarm_mode";
+export const SWARM_NOT_ALLOWED_NOTE = "needs a paid plan, or pack credits that remain";
+
+export function configTogglePatch(key: string, value: boolean): SettingsPatch {
+  return (key === SWARM_MODE_KEY ? { [SWARM_MODE_KEY]: value ? "on" : "off" } : { [key]: value }) as SettingsPatch;
+}
+
 /** Config rows in a stable order: writable toggles, then connected flags. */
 export function buildConfigRows(settings: SettingsResponse): TabsConfigRow[] {
   const stacksReadyKnown = typeof settings.stacks_ready === "boolean";
   return [
-    ...BEARER_BOOLEAN_SETTINGS_KEYS.map((key) => ({
-      key,
-      label: SETTINGS_LABELS[key],
-      value: settings[key] === true,
-      writable: true,
-    })),
+    ...BEARER_SETTINGS.filter((row) => !("kind" in row) || row.key === SWARM_MODE_KEY).map((row) =>
+      row.key === SWARM_MODE_KEY
+        ? {
+            key: row.key,
+            label: SETTINGS_LABELS[row.key],
+            value: settings.vortex_swarm_mode !== undefined && settings.vortex_swarm_mode !== "off",
+            writable: true,
+            ...(settings.vortex_swarm_allowed === false ? { note: SWARM_NOT_ALLOWED_NOTE } : {}),
+          }
+        : {
+            key: row.key,
+            label: SETTINGS_LABELS[row.key],
+            value: settings[row.key] === true,
+            writable: true,
+          },
+    ),
     ...(stacksReadyKnown
       ? [
           {
@@ -293,7 +310,7 @@ export async function openTabsBrowser(initial: TabId): Promise<void> {
     data,
     toggleSetting: async (key, value) => {
       const next = await patchSettings(
-        { [key]: value } as SettingsPatch,
+        configTogglePatch(key, value),
         cfg,
         { timeoutMs: 8_000 },
       );

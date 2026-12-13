@@ -606,6 +606,11 @@ function headChecksRerunning(layer: StackLayerDto): boolean {
   return layer.ciStatus === "pending" && !!checks && checks.failure === 0 && checks.pending > 0 && checks.cancelledOnly !== true;
 }
 
+function queueJudgesHead(layer: StackLayerDto, queue: readonly MergeQueueEntryDto[]): boolean {
+  return sameHead(layer.queueHead?.headSha, layer.headSha) &&
+    queue.some((entry) => LIVE_QUEUE_STATES.includes(entry.state));
+}
+
 type LayerAttention =
   | { blocker: null; reason: null; bounceKind: null; bounce?: undefined }
   | { blocker: string; reason: StackBlockerReason; bounceKind: string | null; bounce?: MergeQueueEntryDto };
@@ -706,34 +711,35 @@ function layerAttention(
       ...(kind === "pr_draft" && sameHead(bounce.bounceDetail?.headSha ?? bounce.verifyHeadSha, layer.headSha) &&
         (bounce.bounceDetail?.prNumber == null || bounce.bounceDetail.prNumber === layer.prNumber) ? { bounce } : {}),
     };
-    if (boundDirty(layer)) {
+    const queueJudges = queueJudgesHead(layer, queue);
+    if (!queueJudges && boundDirty(layer)) {
       return hardBlock(`Merge conflicts${layer.parentBranch ? ` vs ${layer.parentBranch}` : ""}`, "merge_conflict");
     }
-    if (layerCiRed(layer) && !ciFailureSeenCovers(seen, layer, nowMs)) {
+    if (!queueJudges && layerCiRed(layer) && !ciFailureSeenCovers(seen, layer, nowMs)) {
       const name = layer.checks?.failingName?.trim();
       const onBase = ciFailureOnBase(stack, layer);
       return hardBlock(`CI failed${name ? ` — ${name}` : ""}${onBase ? `. ${onBase}` : ""}`, "ci_failed");
     }
-    if (layer.vortexStatus === "failed" && !vortexRetryScheduled(layer) &&
+    if (!queueJudges && layer.vortexStatus === "failed" && !vortexRetryScheduled(layer) &&
       (!layer.vortexReview?.head_sha || sameHead(layer.vortexReview.head_sha, layer.headSha))) {
       return hardBlock(VORTEX_REVIEW_FAILED, "vortex_failed");
     }
-    if (pendingCiLeftForPerson(stack, layer)) return hardBlock(CI_DID_NOT_FINISH_BLOCKER, "ci_failed");
-    if (quotaSkippedReview(layer)) return hardBlock(VORTEX_REVIEW_OUT_OF_QUOTA, "vortex_out_of_quota");
-    const vortexSkip = vortexIdleSkipBlocker(layer);
+    if (!queueJudges && pendingCiLeftForPerson(stack, layer)) return hardBlock(CI_DID_NOT_FINISH_BLOCKER, "ci_failed");
+    if (!queueJudges && quotaSkippedReview(layer)) return hardBlock(VORTEX_REVIEW_OUT_OF_QUOTA, "vortex_out_of_quota");
+    const vortexSkip = queueJudges ? null : vortexIdleSkipBlocker(layer);
     if (vortexSkip) return hardBlock(vortexSkip.blocker, "vortex_skipped");
     const seam = seamGateBlocker(stack, layer);
     if (seam) return hardBlock(seam.blocker, seam.reason);
     if (unitAbandonedUnder(stack, layer)) {
       return hardBlock(`${UNIT_ABANDONED_BLOCKER_PREFIX}${layer.parentBranch?.trim() || stack.trunkBranch}`, "unit_abandoned");
     }
-    if (stack.unit?.landPrNumber === layer.prNumber) {
+    if (!queueJudges && stack.unit?.landPrNumber === layer.prNumber) {
       const landing = stack.unit.landingBlockReason?.trim();
       if (landing && !landGateIsPending(landing)) return hardBlock(landing, "land_gate");
     }
     const stalled = stalledCycloneRun(layer, nowMs);
     if (stalled) return hardBlock(cycloneStalledBlocker(stalled, nowMs), "cyclone_stalled");
-    if (vortexFindingsLeftForPerson(stack, layer, nowMs)) return hardBlock(VORTEX_FINDINGS_NEED_PERSON, "vortex_findings_need_person");
+    if (!queueJudges && vortexFindingsLeftForPerson(stack, layer, nowMs)) return hardBlock(VORTEX_FINDINGS_NEED_PERSON, "vortex_findings_need_person");
   }
   if (!bounce || !kind || recoverable || !layer || queue.some((entry) => ["queued", "running", "waiting"].includes(entry.state))) return none;
   if ((cursor.bounceId != null && cursor.bounceId === bounce.id) || (cursor.afterFinishedAt &&

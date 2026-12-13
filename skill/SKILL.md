@@ -63,7 +63,7 @@ Default: omit `swarm` (the account's saved swarm mode).
 
 - `swarm: "off"`: Swarm off (standard review). Use it for tiny diffs or docs-only changes.
 - `swarm: "max"`: Swarm on for deeper first-pass coverage. Use it only when the user asks for the strongest pass.
-- Swarm needs an active paid plan; without one the review runs as `off`.
+- Swarm needs a paid plan, or pack credits that remain; without either the review runs as `off`.
 - `router` and `specialists` are deprecated and ignored; use `swarm` instead.
 
 ## Submit

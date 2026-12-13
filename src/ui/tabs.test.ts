@@ -175,6 +175,13 @@ test("layoutTabs config tab lists toggles and connected flags with a selection",
   assert.match(text, /space toggle/);
 });
 
+test("layoutTabs config tab draws a row's note after its value", () => {
+  const data: TabsData = { ...fixtureData(), config: [...fixtureConfig(), { key: "vortex_swarm_mode", label: "Swarm mode", value: false, writable: true, note: "needs a paid plan, or pack credits that remain" }] };
+  const text = stripAnsi(layoutTabs(initialTabsState("config"), data, 120, 24).lines.join("\n"));
+  assert.match(text, /Swarm mode\s+off  \(needs a paid plan, or pack credits that remain\)/);
+  assert.doesNotMatch(text, /Auto review\s+on  \(/);
+});
+
 test("layoutTabs says so when settings are unavailable", () => {
   const data: TabsData = { ...fixtureData(), config: null };
   const layout = layoutTabs(initialTabsState("config"), data, 100, 24);

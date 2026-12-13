@@ -198,6 +198,17 @@ test("formatSettingsLines prints on/off toggles and connected flags", () => {
   assert.match(text, /GitHub\s+connected/);
 });
 
+test("formatSettingsLines prints Swarm mode once, and says when the plan does not allow it", () => {
+  const off = stripAnsi(formatSettingsLines(SETTINGS_BODY).join("\n"));
+  assert.equal(off.match(/Swarm mode/g)?.length, 1);
+  assert.match(off, /Swarm mode\s+off$/m);
+  const on = stripAnsi(formatSettingsLines({ ...SETTINGS_BODY, vortex_swarm_mode: "on", vortex_swarm_allowed: true }).join("\n"));
+  assert.equal(on.match(/Swarm mode/g)?.length, 1);
+  assert.match(on, /Swarm mode\s+on$/m);
+  const refused = stripAnsi(formatSettingsLines({ ...SETTINGS_BODY, vortex_swarm_allowed: false }).join("\n"));
+  assert.match(refused, /Swarm mode\s+off  \(needs a paid plan, or pack credits that remain\)$/m);
+});
+
 test("formatSettingsLines is unchanged when the server sends no stacks_ready", () => {
   const text = stripAnsi(formatSettingsLines(SETTINGS_BODY).join("\n"));
   assert.doesNotMatch(text, /Stacks, merge queue, Auto land/);

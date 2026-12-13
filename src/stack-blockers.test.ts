@@ -1059,6 +1059,151 @@ test("a merge queue entry is a named wait until it stalls, then attention with a
   ]);
 });
 
+const QUEUE_HEAD = "c".repeat(40);
+
+const QUEUE_HOLDS = ["verifying", "building", "landing"] as const;
+
+const liveEntry = (overrides: Partial<MergeQueueEntryDto> = {}) => bounce({
+  state: "running", bounceDetail: null, finishedAt: null, verifyHeadSha: QUEUE_HEAD, enqueuedAt: minutesBefore(2), claimedAt: minutesBefore(1),
+  ...overrides,
+});
+
+const landingBatch = { id: "batch", position: 1, size: 2, state: "landing" as const, landedCount: 0 };
+
+const atQueueHead = (extra: Partial<StackLayerDto> = {}, hold: (typeof QUEUE_HOLDS)[number] = "verifying") =>
+  layer({ headSha: QUEUE_HEAD, mergeableHeadSha: QUEUE_HEAD, queueHead: { headSha: QUEUE_HEAD, hold }, ...extra });
+
+const skippedAt = (head: string, reason: string) => ({
+  vortexStatus: "skipped" as const, vortexReview: { ...quotaSkipped, skip_reason: reason, head_sha: head },
+});
+
+const queueJudgedStates: [string, Partial<StackLayerDto>, string | RegExp][] = [
+  ["ignored_author skip", skippedAt(QUEUE_HEAD, "ignored_author"), "Vortex skipped this head: the PR author is on the ignored authors list"],
+  ["auto_review_off skip", skippedAt(QUEUE_HEAD, "auto_review_off"), "Vortex auto-review is off, so this head was not reviewed"],
+  ["repo_disabled skip", skippedAt(QUEUE_HEAD, "repo_disabled"), "Vortex skipped this head: reviews are turned off for this repository"],
+  ["billing skip", skippedAt(QUEUE_HEAD, "billing_unavailable"), "Vortex skipped this head: it could not confirm billing"],
+  ["quota skip", skippedAt(QUEUE_HEAD, "quota_exceeded"), "Review skipped, out of review quota"],
+  ["failed review", { vortexStatus: "failed", vortexReview: { ...quotaSkipped, status: "failed", skip_reason: null, head_sha: QUEUE_HEAD } }, "Review failed"],
+  ["red CI", redCi, "CI failed — lint"],
+  ["merge conflict", dirtyMain, "Merge conflicts vs main"],
+  ["findings left for a person", { vortexStatus: "findings", reviewStatus: "changes_requested", vortexReview: done(QUEUE_HEAD),
+    cycloneHandoff: { headSha: QUEUE_HEAD, reason: "left_for_human", at: null } }, VORTEX_FINDINGS_NEED_PERSON],
+];
+
+const atOtherHead = (extra: Partial<StackLayerDto>, head: string) =>
+  JSON.parse(JSON.stringify(extra).replaceAll(QUEUE_HEAD, head)) as Partial<StackLayerDto>;
+
+test("#9579: a head the merge queue holds is never attention while the stack's entry is queued, running or waiting", () => {
+  assertBlockerRows(queueJudgedStates.flatMap(([state, extra]): BlockerRow[] =>
+    QUEUE_HOLDS.flatMap((hold) => (["queued", "running", "waiting"] as const).map((entryState): BlockerRow => ({
+      label: `${state} at a ${hold} head with a ${entryState} entry`, stack: stack([atQueueHead(extra, hold)]),
+      entries: [liveEntry({ state: entryState })], now: QUEUE_NOW, blocker: null, held: null, repair: null,
+      check: (result) => {
+        assert.deepEqual(result.issues, [], state);
+        assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: QUEUE_HEAD }, state);
+        assert.equal(result.queueWait?.prNumber, 42, state);
+        assert.equal(result.queueWait?.headSha, QUEUE_HEAD, state);
+      },
+    })))));
+});
+
+test("#9579: the two heads the watch called attention are the queue's wait: its update from main and its land commit", () => {
+  const dependabot = { ...skippedAt(QUEUE_HEAD, "ignored_author"), ciStatus: "pending" as const,
+    checks: { total: 3, success: 0, pending: 3, failure: 0, failingName: null } };
+  const ciPending = 'ci_pending: check "CI scope" and 2 more still queued';
+  const armed = (hold: (typeof QUEUE_HOLDS)[number]) => stack([atQueueHead(dependabot, hold)], { autoEnqueueWhenReady: true });
+  assertBlockerRows([
+    { label: "#9573: waiting on CI at the head the queue's update from main pushed", stack: armed("verifying"),
+      entries: [liveEntry({ state: "waiting", waitReason: ciPending })], now: QUEUE_NOW, blocker: null, repair: null,
+      check: (result) => {
+        assert.equal(result.queueWait?.headSha, QUEUE_HEAD);
+        assert.equal(result.queueWait?.waitReason, ciPending);
+        assert.match(result.queueWait?.text ?? "", /CI scope/);
+      } },
+    { label: "#9573: the update is pushed and not yet recorded", stack: armed("building"),
+      entries: [liveEntry({ state: "waiting", verifyHeadSha: null, waitReason: "updating #42 from main" })], now: QUEUE_NOW, blocker: null },
+    { label: "#9573: the update is pushed and a failed step put the entry back to queued", stack: armed("building"),
+      entries: [liveEntry({ state: "queued", verifyHeadSha: HEAD, attempts: 2, waitReason: "gh_error: PR #42 has not caught up — retry 1/3" })],
+      now: QUEUE_NOW, blocker: null },
+    { label: "#9573: the requeued entry is claimed again, its old floor still its verify head", stack: armed("building"),
+      entries: [liveEntry({ state: "running", verifyHeadSha: HEAD, attempts: 3 })], now: QUEUE_NOW, blocker: null },
+    { label: "#9573: the same head once the entry bounced", stack: armed("verifying"), now: QUEUE_NOW,
+      entries: [liveEntry({ state: "bounced", finishedAt: minutesBefore(1), bounceDetail: { kind: "head_moved", headSha: QUEUE_HEAD } })],
+      blocker: "Vortex skipped this head: the PR author is on the ignored authors list", repair: "vortex_skipped", headSha: QUEUE_HEAD },
+    { label: "#9560: the land commit of a batch member", stack: stack([atQueueHead(skippedAt(QUEUE_HEAD, "ignored_author"), "landing")]),
+      entries: [liveEntry({ verifyHeadSha: HEAD, batch: landingBatch })], now: QUEUE_NOW, blocker: null },
+    { label: "#9560: the land commit of a single entry", stack: stack([atQueueHead(skippedAt(QUEUE_HEAD, "ignored_author"), "landing")]),
+      entries: [liveEntry({ verifyHeadSha: HEAD })], now: QUEUE_NOW, blocker: null,
+      check: (result) => assert.equal(result.queueWait?.text, "Merge queue running for 1m: no reason recorded") },
+  ]);
+});
+
+test("#9579: the unit's land PR is held with its land gate, and named again once no entry is live", () => {
+  const landPr = atQueueHead({ branch: "mg-stack-79", prNumber: 2874, position: 2, ...skippedAt(QUEUE_HEAD, "ignored_author") });
+  const unitLand = unitStack([layer({ state: "merged", position: 1 })], { landPrNumber: 2874, landPr, landingBlockReason: "landing blocked: vortex_not_green" });
+  const gateOnly = unitStack([layer({ state: "merged", position: 1 })], { landPrNumber: 2874,
+    landPr: atQueueHead({ branch: "mg-stack-79", prNumber: 2874, position: 2 }), landingBlockReason: "landing blocked: vortex_not_green" });
+  assertBlockerRows([
+    { label: "the unit's land PR", stack: unitLand, entries: [liveEntry()], now: QUEUE_NOW, blocker: null,
+      check: (result) => assert.deepEqual(result.currentCandidate, { prNumber: 2874, headSha: QUEUE_HEAD }) },
+    { label: "the land gate alone", stack: gateOnly, entries: [liveEntry()], now: QUEUE_NOW, blocker: null },
+    { label: "the land gate alone with no entry", stack: gateOnly, now: QUEUE_NOW, blocker: "landing blocked: vortex_not_green", prNumber: 2874 },
+    { label: "the unit's land PR with no entry", stack: unitLand, now: QUEUE_NOW,
+      blocker: "Vortex skipped this head: the PR author is on the ignored authors list", prNumber: 2874 },
+  ]);
+});
+
+test("#9579: a head the queue held is reported as any other head once no live entry of this stack holds it", () => {
+  assertBlockerRows(queueJudgedStates.flatMap(([state, extra, blocker]): BlockerRow[] => QUEUE_HOLDS.flatMap((hold): BlockerRow[] => [
+    { label: `${state} at a ${hold} head with no entry`, stack: stack([atQueueHead(extra, hold)]), now: QUEUE_NOW, blocker, prNumber: 42, headSha: QUEUE_HEAD },
+    { label: `${state} at a ${hold} head after the entry bounced`, stack: stack([atQueueHead(extra, hold)]), now: QUEUE_NOW, blocker, headSha: QUEUE_HEAD,
+      entries: [liveEntry({ state: "bounced", finishedAt: minutesBefore(1), bounceDetail: { kind: "head_moved", headSha: QUEUE_HEAD } })] },
+    { label: `${state} at a ${hold} head with another stack's live entry`, stack: stack([atQueueHead(extra, hold)]), now: QUEUE_NOW, blocker,
+      entries: [liveEntry({ stackId: "other" })] },
+  ])));
+});
+
+test("#9579: a live entry hides nothing on a head the queue does not hold", () => {
+  assertBlockerRows(queueJudgedStates.flatMap(([state, extra, blocker]): BlockerRow[] => [
+    ...(["queued", "running", "waiting"] as const).map((entryState): BlockerRow => ({
+      label: `${state} at a head a ${entryState} entry's recorded verify head has moved off`, now: QUEUE_NOW, blocker, headSha: HEAD,
+      stack: stack([layer({ queueHead: null, ...atOtherHead(extra, HEAD) })]), entries: [liveEntry({ state: entryState, verifyHeadSha: NEXT })],
+    })),
+    { label: `${state} at a head pushed over the head the queue held`, now: QUEUE_NOW, blocker, headSha: NEXT, entries: [liveEntry()],
+      stack: stack([layer({ headSha: NEXT, mergeableHeadSha: NEXT, queueHead: { headSha: QUEUE_HEAD, hold: "verifying" }, ...atOtherHead(extra, NEXT) })]) },
+    { label: `${state} at the reviewed head once a land commit is put back`, now: QUEUE_NOW, blocker, headSha: HEAD, entries: [liveEntry()],
+      stack: stack([layer({ queueHead: { headSha: QUEUE_HEAD, hold: "landing" }, ...atOtherHead(extra, HEAD) })]) },
+    { label: `${state} on a stack read that names no queue head`, now: QUEUE_NOW, blocker, headSha: QUEUE_HEAD, entries: [liveEntry()],
+      stack: stack([layer({ headSha: QUEUE_HEAD, mergeableHeadSha: QUEUE_HEAD, ...extra })]) },
+  ]));
+});
+
+test("#9579: what the queue does not judge keeps its blocker on a head the queue holds", () => {
+  const above = layer({ prNumber: 43, position: 1, branch: "upper", parentBranch: "feature", headSha: NEXT, mergeableHeadSha: NEXT, ...redCi });
+  const bottom = atQueueHead({ prNumber: 42, position: 1, branch: "feat/a", parentBranch: "main" });
+  const top = layer({ prNumber: 43, position: 2, branch: "feat/b", parentBranch: "feat/a", headSha: NEXT });
+  const stalled = { ...stalledPatch(80, QUEUE_NOW), headSha: QUEUE_HEAD, mergeableHeadSha: QUEUE_HEAD,
+    queueHead: { headSha: QUEUE_HEAD, hold: "verifying" as const } };
+  assertBlockerRows([
+    { label: "draft", stack: stack([atQueueHead({ draft: true })]), entries: [liveEntry()], now: QUEUE_NOW, blocker: "Draft PR" },
+    { label: "restack conflict", stack: stack([atQueueHead({ state: "conflict" })]), entries: [liveEntry()], now: QUEUE_NOW, blocker: "Conflict" },
+    { label: "red CI on the layer above", stack: stack([atQueueHead(skippedAt(QUEUE_HEAD, "ignored_author")), above]), entries: [liveEntry()],
+      now: QUEUE_NOW, blocker: "CI failed — lint", prNumber: 43, headSha: NEXT },
+    { label: "abandoned review unit", stack: { ...unitStack([bottom, top], { state: "abandoned" }), trunkBranch: "main" }, entries: [liveEntry()],
+      now: QUEUE_NOW, prNumber: 42, blocker: "Review unit abandoned: based on main", repair: "unit_abandoned" },
+    { label: "stalled Cyclone patch", stack: stack([stalled]), entries: [liveEntry()], now: QUEUE_NOW,
+      blocker: /^Cyclone stalled: patching 0000000 for 80m/, repair: "cyclone_stalled" },
+  ]);
+});
+
+test("#9579: a stalled queue is still reported for a stack at a head the queue holds", () => {
+  assertBlockerRows(QUEUE_HOLDS.map((hold): BlockerRow => ({
+    label: `${hold} for 50 minutes`, stack: stack([atQueueHead(skippedAt(QUEUE_HEAD, "ignored_author"), hold)]), now: QUEUE_NOW,
+    entries: [liveEntry({ claimedAt: minutesBefore(50) })],
+    blocker: "Merge queue stuck: Merge queue running for 50m: no reason recorded", repair: "queue_stalled",
+  })));
+});
+
 test("a merge queue batch whose CI the queue still watches is a wait past 45 minutes, and a stall once it stops watching", () => {
   const ci = (observedMinutes: number, ...states: MergeQueueBatchCiCheckState[]) => ({
     sha: NEXT, observedAt: minutesBefore(observedMinutes),

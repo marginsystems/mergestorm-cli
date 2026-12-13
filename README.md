@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.79`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.80`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.79                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.80                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.79: Watch: a landed stack reads as landed          │
+│       ▀       New in v0.3.80: Watch: a head the queue holds is not a blocker │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -98,7 +98,7 @@ mergestorm branches [n]         Recently reviewed branches (arrow-pick on TTY)
 mergestorm chain [slug]         Branch review-chain timeline (default: current branch)
 mergestorm whoami [--json]      Active account, key prefix, plan, API base, config path
 mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`)
-mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (paid plans)
+mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain)
 mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
 mergestorm skill install --claude|--cursor|--agents  Copy the Mergestorm skills into this repo
 mergestorm thread <slug>        Jobs in a review thread
@@ -246,7 +246,7 @@ mergestorm review main --swarm on
 mergestorm review --json --context "focus on auth" --context-file docs/adr/007.md
 ```
 
-`--swarm` turns Swarm mode on or off for the first review: `off` runs a standard Vortex review; `on` enables Swarm mode for deeper first-pass coverage. Both are charged by usage. `normal` and `max` are older names for `on` and still work. Omit it to use the signed-in user's saved swarm mode, set in the dashboard or with `mergestorm settings --swarm on|off`. Swarm needs an active paid plan; without one the review runs as `off`. Status and job output show `Swarm: <mode>`.
+`--swarm` turns Swarm mode on or off for the first review: `off` runs a standard Vortex review; `on` enables Swarm mode for deeper first-pass coverage. Both are charged by usage. `normal` and `max` are older names for `on` and still work. Omit it to use the signed-in user's saved swarm mode, set in the dashboard or with `mergestorm settings --swarm on|off`. Swarm needs a paid plan, or pack credits that remain; without either the review runs as `off`. Status and job output show `Swarm: <mode>`.
 
 `--router` and `--specialists` are no longer used: Vortex specialists were replaced by swarm mode. Both flags are still accepted so old scripts keep working; passing either prints one notice on stderr and sends nothing for it.
 

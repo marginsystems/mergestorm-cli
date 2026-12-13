@@ -764,6 +764,68 @@ test("a missing stack clears live work from the last poll", async () => {
   });
 });
 
+const QUEUE_HEAD = "c".repeat(40);
+
+function ignoredAuthorSkipAtQueueHead(hold: "verifying" | "building" | "landing", overrides: Partial<StackLayerDto> = {}): StackLayerDto {
+  return layer({
+    headSha: QUEUE_HEAD, mergeableHeadSha: QUEUE_HEAD, queueHead: { headSha: QUEUE_HEAD, hold }, vortexStatus: "skipped",
+    vortexReview: { status: "skipped", skip_reason: "ignored_author", pass: 1, head_sha: QUEUE_HEAD, phase: null, started_at: null,
+      stoppable: false, source: "pr_reviews" },
+    ...overrides,
+  });
+}
+
+test("#9579: the watch waits through the land commit the merge queue pushes, until the landed stack is gone", async () => {
+  const h = harness(stack(), [bounce({ state: "running", bounceDetail: null, finishedAt: null, verifyHeadSha: HEAD, claimedAt: null })]);
+  let stackReads = 0;
+  h.state.respond = (route) => {
+    if (!route.includes("/enrich")) return undefined;
+    stackReads += 1;
+    if (stackReads === 2) h.state.stack = stack([ignoredAuthorSkipAtQueueHead("landing")]);
+    return stackReads === 3 ? { status: 200, body: { stacks: [] } } : undefined;
+  };
+  await assert.rejects(pollStackWatch(cfg, "stack", { ...h.options, timeoutMs: 45_000 }), (err: unknown) => {
+    assert.ok(err instanceof StackWatchError);
+    assert.equal(err.lastEnvelope.watch.done, true);
+    assert.equal(err.lastEnvelope.watch.reason, "not_found");
+    return true;
+  });
+  assert.deepEqual(h.ticks.map((tick) => [tick.status, tick.headSha, tick.blocker, tick.repair, tick.queueWait?.headSha]),
+    [["in_progress", QUEUE_HEAD, null, null, QUEUE_HEAD]]);
+});
+
+for (const [hold, entry] of [
+  ["verifying", { verifyHeadSha: QUEUE_HEAD, waitReason: 'ci_pending: check "CI scope" and 2 more still queued' }],
+  ["building", { verifyHeadSha: null, waitReason: "updating #42 from main" }],
+] as const) {
+  test(`#9579: the watch keeps waiting at the head the queue's update from main pushed, ${hold} under a waiting entry (#9573)`, async () => {
+    const h = harness(
+      stack([ignoredAuthorSkipAtQueueHead(hold, { ciStatus: "pending", checks: { total: 3, success: 0, pending: 3, failure: 0, failingName: null } })]),
+      [bounce({ state: "waiting", bounceDetail: null, finishedAt: null, claimedAt: new Date().toISOString(), ...entry })],
+    );
+    await assert.rejects(pollStackWatch(cfg, "stack", h.options), (err: unknown) => {
+      assert.ok(err instanceof StackWatchTimeoutError);
+      assert.equal(err.lastEnvelope.status, "in_progress");
+      assert.equal(err.lastEnvelope.blocker, null);
+      assert.equal(err.lastEnvelope.repair, null);
+      assert.equal(err.lastEnvelope.headSha, QUEUE_HEAD);
+      assert.equal(err.lastEnvelope.queueWait?.headSha, QUEUE_HEAD);
+      assert.equal(err.lastEnvelope.queueWait?.waitReason, entry.waitReason);
+      return true;
+    });
+  });
+}
+
+test("#9579: the same skipped head is attention once the stack has no live merge queue entry", async () => {
+  for (const hold of ["verifying", "building", "landing"] as const) {
+    const h = harness(stack([ignoredAuthorSkipAtQueueHead(hold)]), [bounce({ bounceDetail: { kind: "head_moved", headSha: QUEUE_HEAD } })]);
+    const result = await pollStackWatch(cfg, "stack", h.options);
+    assert.equal(result.status, "attention", hold);
+    assert.equal(result.headSha, QUEUE_HEAD, hold);
+    assert.equal(result.repair?.kind, "vortex_skipped", hold);
+  }
+});
+
 test("live queue timeout retains in_progress and upstack issues", async () => {
   const h = harness(stack([layer(), layer({ prNumber: 43, position: 1, ciStatus: "failure", ...cyclonePatching })]), [bounce({ state: "running" })]);
   await assert.rejects(pollStackWatch(cfg, "stack", h.options), (err: unknown) => {

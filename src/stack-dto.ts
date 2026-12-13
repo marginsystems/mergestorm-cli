@@ -373,6 +373,14 @@ export type StackLayerDto = {
    */
   conflictResolution?: StackLayerConflictResolution | null;
   ciFix?: StackLayerCiFix | null;
+  queueHead?: StackQueueHead | null;
+};
+
+export type StackQueueHeadHold = "verifying" | "building" | "landing";
+
+export type StackQueueHead = {
+  headSha: string;
+  hold: StackQueueHeadHold;
 };
 
 export type StackUnitMemberDto = {
