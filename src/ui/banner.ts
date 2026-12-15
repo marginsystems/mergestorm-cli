@@ -281,6 +281,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.80": [
     "Watch: a head the queue holds is not a blocker",
   ],
+  "0.3.81": [
+    "Watch: an approved head is not a blocker",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

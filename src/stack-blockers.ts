@@ -512,6 +512,15 @@ function vortexRetryScheduled(layer: StackLayerDto): boolean {
   return (reason === "retry_scheduled" || reason === "post_delayed") && sameHead(review?.head_sha, layer.headSha);
 }
 
+function vortexApprovedAtHeadMs(layer: StackLayerDto): number | null {
+  const review = layer.vortexReview;
+  if (layer.vortexStatus !== "all_clear" || review?.status !== "done" || !sameHead(review.head_sha, layer.headSha)) {
+    return null;
+  }
+  const settledMs = Date.parse(review.settled_at ?? "");
+  return Number.isFinite(settledMs) ? settledMs : null;
+}
+
 function vortexIdleSkipBlocker(layer: StackLayerDto): { blocker: string; skipReason: string } | null {
   if (layerAgentsBusy(layer).vortex) return null;
   const review = layer.vortexReview;
@@ -809,6 +818,7 @@ const AUTO_LAND_PROMOTE_FAILED_ATTEMPTS = 3;
 const AUTO_LAND_CI_FAILED_BLOCKER = "CI failed — Auto land reads a failing check on GitHub at this head";
 const AUTO_LAND_CI_PENDING_PREFIX = "CI pending for ";
 const AUTO_LAND_VORTEX_WAIT_PREFIX = "No green Vortex review for ";
+const AUTO_LAND_VORTEX_APPROVED_HELD_PREFIX = "Auto land has held an approved head for ";
 export const AUTO_LAND_VORTEX_THROTTLED_BLOCKER =
   "Vortex paused review at this head with findings open — Auto land will not land it until a push fixes them";
 const AUTO_LAND_PROMOTE_FAILED_PREFIX = "Promote failed ";
@@ -881,6 +891,23 @@ export function ciPendingReminderSeen(since: string, seenAt: string | null | und
     nowMs - seenMs < AUTO_LAND_CI_PENDING_ATTENTION_MS;
 }
 
+function vortexWaitNamed(layer: StackLayerDto, waited: number, nowMs: number): NamedBlocker | null {
+  if (vortexThrottledAtHead(layer)) {
+    return { blocker: AUTO_LAND_VORTEX_THROTTLED_BLOCKER, reason: "auto_land_vortex_wait" };
+  }
+  if (vortexRetryScheduled(layer)) return null;
+  const approvedMs = vortexApprovedAtHeadMs(layer);
+  const held = approvedMs == null ? waited : Math.min(waited, Math.max(0, nowMs - approvedMs));
+  if (held < AUTO_LAND_VORTEX_WAIT_ATTENTION_MS) return null;
+  const minutes = Math.floor(held / 60_000);
+  return {
+    blocker: approvedMs == null
+      ? `${AUTO_LAND_VORTEX_WAIT_PREFIX}${minutes}m — Auto land is waiting for an approving Vortex review at this head`
+      : `${AUTO_LAND_VORTEX_APPROVED_HELD_PREFIX}${minutes}m — Vortex approved this head, and Auto land still reads no green Vortex review here`,
+    reason: "auto_land_vortex_wait",
+  };
+}
+
 function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
   seen: CiFailureSeen | null = null, ciPendingSeenAt: string | null = null): NamedBlocker | null {
   const wait = autoLandWaitOn(stack, layer);
@@ -907,15 +934,7 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
         reason: "auto_land_members_remaining",
       };
     case "vortex_not_green":
-      if (vortexThrottledAtHead(layer)) {
-        return { blocker: AUTO_LAND_VORTEX_THROTTLED_BLOCKER, reason: "auto_land_vortex_wait" };
-      }
-      return waited >= AUTO_LAND_VORTEX_WAIT_ATTENTION_MS && !vortexRetryScheduled(layer)
-        ? {
-          blocker: `${AUTO_LAND_VORTEX_WAIT_PREFIX}${minutes}m — Auto land is waiting for an approving Vortex review at this head`,
-          reason: "auto_land_vortex_wait",
-        }
-        : null;
+      return vortexWaitNamed(layer, waited, nowMs);
     case "promote_merge_failed":
       return (wait.attempts ?? 0) >= AUTO_LAND_PROMOTE_FAILED_ATTEMPTS
         ? {
@@ -1288,6 +1307,16 @@ export function stackRepair(
       branch: layer.branch,
       since: wait.since,
       steps: `A check on ${layer.branch} at ${layer.headSha ?? "its head"} has been pending since ${wait.since}, and Auto land will not queue an unfinished head. List the head's checks (gh api repos/${stack.owner}/${stack.repo}/commits/${layer.headSha ?? "<sha>"}/check-runs, and gh run list --branch ${layer.branch}) and find the one that never finished. Re-run it (gh run rerun <run-id>) if it is stuck or was never picked up. If it is a required check that no workflow reports, or it fails again, tell the human. Push a fix only when the check is red for a reason in the code. Do not retarget the PR base.`,
+    };
+  }
+  if (wait && reason === "auto_land_vortex_wait" && vortexApprovedAtHeadMs(layer) != null) {
+    return {
+      kind: "vortex_not_green",
+      prNumber: layer.prNumber,
+      headSha: layer.headSha ?? null,
+      branch: layer.branch,
+      since: wait.since,
+      steps: `Vortex approved ${layer.branch} at ${layer.headSha ?? "its head"}, and Auto land still holds it on its Vortex gate. Nothing on ${layer.branch} needs a change: do not patch or push for this. The gate also holds a head whose review deferred or could not review files, or whose review state Mergestorm cannot read. Run mg stack status ${stack.id} and read the PR's latest Vortex review (gh api repos/${stack.owner}/${stack.repo}/pulls/${layer.prNumber}/reviews) for a note on unreviewed files, then tell the human what holds it.`,
     };
   }
   if (wait && reason === "auto_land_vortex_wait") {

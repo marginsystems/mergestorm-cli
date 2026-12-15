@@ -390,6 +390,13 @@ function waiting(
 
 const OLDER = "0".repeat(40);
 
+function approvedWait(settledAtMs: number, overrides: Partial<NonNullable<StackDto["autoLandWait"]>> = {}): StackDto {
+  return waiting("vortex_not_green", overrides, [layer({
+    vortexStatus: "all_clear",
+    vortexReview: { status: "done", head_sha: HEAD, pass: 2, skip_reason: null, settled_at: new Date(settledAtMs).toISOString() } as StackLayerDto["vortexReview"],
+  })]);
+}
+
 const stalledPatch = (startedMinutesAgo: number, nowMs: number) => changesRequested({
   cycloneStatus: "patching",
   cycloneFindingsTakenAtHead: true,
@@ -740,6 +747,20 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
       blocker: null, check: (result) => assert.deepEqual(result.busy.map((entry) => entry.agent), ["vortex"]) },
     { label: "vortex_not_green idle at 40m", stack: waiting("vortex_not_green"), now: 40 * MINUTE,
       blocker: "No green Vortex review for 40m — Auto land is waiting for an approving Vortex review at this head", repair: "vortex_not_green" },
+    { label: "vortex_not_green 503m old, seconds after Vortex approved the head", stack: approvedWait(503 * MINUTE - 8_000),
+      now: 503 * MINUTE, blocker: null, check: (result) => assert.deepEqual(result.issues, []) },
+    { label: "vortex_not_green 29m after Vortex approved the head", stack: approvedWait(474 * MINUTE), now: 503 * MINUTE, blocker: null },
+    { label: "vortex_not_green 31m after Vortex approved the head", stack: approvedWait(472 * MINUTE), now: 503 * MINUTE,
+      blocker: "Auto land has held an approved head for 31m — Vortex approved this head, and Auto land still reads no green Vortex review here",
+      repair: "vortex_not_green", steps: [/Vortex approved feature at a{40}/, /do not patch or push for this/] },
+    { label: "vortex_not_green that started after the approval", stack: approvedWait(0, { since: new Date(10 * MINUTE).toISOString() }),
+      now: 45 * MINUTE, blocker: /^Auto land has held an approved head for 35m/ },
+    { label: "approval with no settle time keeps the wait's age", now: 40 * MINUTE, blocker: /^No green Vortex review for 40m/,
+      stack: waiting("vortex_not_green", {}, [layer({ vortexStatus: "all_clear",
+        vortexReview: { status: "done", head_sha: HEAD, pass: 2, skip_reason: null, settled_at: null } as StackLayerDto["vortexReview"] })]) },
+    { label: "approval at an older head keeps the wait's age", now: 40 * MINUTE, blocker: /^No green Vortex review for 40m/,
+      stack: waiting("vortex_not_green", {}, [layer({ vortexStatus: "all_clear",
+        vortexReview: { status: "done", head_sha: NEXT, pass: 2, skip_reason: null, settled_at: new Date(39 * MINUTE).toISOString() } as StackLayerDto["vortexReview"] })]) },
     { label: "land PR Vortex wait at 29m", stack: landVortexWait, now: 29 * MINUTE, blocker: null },
     { label: "land PR Vortex wait at 31m", stack: landVortexWait, now: 31 * MINUTE, blocker: /^No green Vortex review for 31m/, repair: "vortex_not_green",
       check: (result) => assert.equal(result.repair?.prNumber, 2874) },
