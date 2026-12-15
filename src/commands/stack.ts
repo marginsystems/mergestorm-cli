@@ -1,4 +1,5 @@
-import { cycloneStatusWords, decodeCiFailureSeen, stackBlockers, stackBlockersSummary, type StackHeldBlocker, type StackRepairHint } from "../stack-blockers.js";
+import { cycloneStatusWords, decodeCiFailureSeen, stackBlockersSummary, type StackHeldBlocker, type StackRepairHint } from "../stack-blockers.js";
+import { stackReadView } from "../stack-verdict.js";
 import {
   STACK_WATCH_NOT_DONE_SENTENCE,
   STACK_WATCH_NOTIFY_PATTERN,
@@ -1895,7 +1896,7 @@ export async function cmdStackStatus(
   const entries: MergeQueueEntryDto[] = await (deps.listMergeQueueEntries ?? listMergeQueueEntries)(cfg, {
     stackId: stack.id,
   });
-  const { attention, held, currentCandidate, repair, queueWait } = stackBlockers(stack, entries);
+  const { attention, held, currentCandidate, repair, queueWait } = stackReadView(stack, entries, {});
   const watch = stackWatchObligation({
     stackId: stack.id,
     terminal: stackTerminalReason(stack),

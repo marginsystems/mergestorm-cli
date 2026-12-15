@@ -842,7 +842,7 @@ test("landed queue reads preserve caller cancellation", async () => {
   await assert.rejects(request, { name: "AbortError" });
 });
 
-test("dismissThreadsLine reports resolved, failed and missing review threads", () => {
+test("dismissThreadsLine reports resolved, failed and missing review threads, and says why a refused one stays open and how to fix it", () => {
   assert.equal(dismissThreadsLine({ threads: [] }), null);
   assert.equal(dismissThreadsLine({}), null);
   assert.equal(
@@ -863,7 +863,24 @@ test("dismissThreadsLine reports resolved, failed and missing review threads", (
         { finding_id: "6", state: "refused" },
       ],
     }),
-    "GitHub threads: 0 of 2 resolved. Mergestorm cannot resolve threads on this repository; resolve 5, 6 on GitHub. The dismissal is recorded.",
+    "GitHub threads: 0 of 2 resolved. GitHub would not let Mergestorm close 5, 6: closing a conversation needs an app with write access to the repository's code, and Vortex only reads code. " +
+      "If Mergestorm Surge is not installed on this repository, install it (https://github.com/apps/mergestorm-surge/installations/new) and Mergestorm closes them from then on; if it is installed, check that it has write access to the repository's contents. " +
+      "Until then, resolve 5, 6 on GitHub. The dismissal is recorded.",
+  );
+});
+
+test("dismissThreadsLine says which threads already got Vortex's dismissal reply, also when no thread state is reported", () => {
+  assert.equal(dismissThreadsLine({ threads: [], replied_threads: [] }), null);
+  assert.equal(dismissThreadsLine({ replied_threads: ["7"] }), "Vortex replied in the thread of 7 with the dismissal reason.");
+  assert.equal(
+    dismissThreadsLine({
+      threads: [
+        { finding_id: "7", state: "resolved" },
+        { finding_id: "8", state: "resolved" },
+      ],
+      replied_threads: ["7", "8"],
+    }),
+    "Vortex replied in the thread of 7, 8 with the dismissal reason. GitHub threads: 2 of 2 resolved.",
   );
 });
 

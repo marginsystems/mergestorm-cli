@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AutoLandOffReason, MergeQueueBatchCiCheckState, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
+import { AUTO_LAND_WAITS } from "./stack-dto.js";
+import type {
+  AutoLandOffReason, AutoLandWaitReason, AutoLandWaitReasonOf, MergeQueueBatchCiCheckState, MergeQueueEntryDto, StackDto, StackLayerDto,
+} from "./stack-dto.js";
 import {
   AUTO_LAND_VORTEX_THROTTLED_BLOCKER,
   CI_DID_NOT_FINISH_BLOCKER,
@@ -564,6 +567,7 @@ test("the agents-busy hold names exactly the blockers no agent run clears", () =
     auto_land_promote_failed: false,
     auto_land_ci_unreadable: false,
     auto_land_waited: false,
+    auto_land_not_deciding: false,
     queue_stalled: false,
     cyclone_stalled: false,
     land_pr_missing: false,
@@ -1696,4 +1700,109 @@ test("#8144 #8171: a cursor carrying both acknowledgements keeps each one to its
   assert.match(again.attention?.blocker ?? "", /^CI pending for 90m/);
   assert.equal(again.ciPendingReminder, true);
   assert.equal(again.ciFailure, null);
+});
+
+test("every declared Auto land wait reason turns into attention when its escalation class says, and not before (#9847)", () => {
+  const at = (reason: string, minutes: number, overrides: Partial<NonNullable<StackDto["autoLandWait"]>> = {}, layers = [layer()]) =>
+    stackBlockers(waiting(reason, overrides, layers), [], {}, minutes * MINUTE).reason;
+  const expected: Record<AutoLandWaitReasonOf<"now">, string> = {
+    ci_failure: "ci_failed",
+    members_remaining: "auto_land_members_remaining",
+  };
+  const reasons = Object.keys(AUTO_LAND_WAITS) as AutoLandWaitReason[];
+  assert.ok(reasons.length >= 45);
+  for (const reason of reasons) {
+    const escalation = AUTO_LAND_WAITS[reason].escalation;
+    switch (escalation) {
+      case "now":
+        assert.equal(at(reason, 1), expected[reason as AutoLandWaitReasonOf<"now">], reason);
+        break;
+      case "ci_pending":
+        assert.deepEqual([at(reason, 44), at(reason, 46)], [null, "auto_land_ci_pending"], reason);
+        break;
+      case "vortex": {
+        const unreviewed = [layer({ reviewStatus: "none", vortexStatus: null })];
+        assert.deepEqual([at(reason, 29, {}, unreviewed), at(reason, 31, {}, unreviewed)], [null, "auto_land_vortex_wait"], reason);
+        break;
+      }
+      case "attempts":
+        assert.deepEqual([at(reason, 120, { attempts: 2 }), at(reason, 1, { attempts: 3 })], [null, "auto_land_promote_failed"], reason);
+        break;
+      case "ci_unreadable":
+        assert.deepEqual([at(reason, 9), at(reason, 11)], [null, "auto_land_ci_unreadable"], reason);
+        break;
+      case "aged":
+        assert.deepEqual([at(reason, 44), at(reason, 46)], [null, "auto_land_waited"], reason);
+        break;
+      default: {
+        const unhandled: never = escalation;
+        assert.fail(`no expectation for ${String(unhandled)}`);
+      }
+    }
+  }
+  assert.deepEqual([at("some_new_token", 44), at("some_new_token", 46)], [null, "auto_land_waited"]);
+});
+
+const FACTS_NOW = Date.parse("2026-12-15T12:00:00Z");
+
+function factsAgo(minutes: number): string {
+  return new Date(FACTS_NOW - minutes * MINUTE).toISOString();
+}
+
+const approvedAtHead = { vortexStatus: "all_clear" as const, vortexReview: { ...done(HEAD), settled_at: factsAgo(40) } };
+
+test("#9866: a merge-failed bounce at the head is named while Auto land is off and not once it is back on", () => {
+  const atHead = disarmingBounce({ bounceDetail: { kind: "merge_failed", prNumber: 42, headSha: HEAD, message: "merge refused" } });
+  const off = stackBlockers(stack([layer()], { autoEnqueueWhenReady: false }), [atHead]);
+  assert.equal(off.reason, "bounce");
+  assert.match(off.attention?.blocker ?? "", /^merge failed/);
+  const rearmed = stackBlockers(stack([layer()], { autoEnqueueWhenReady: true }), [atHead]);
+  assert.equal(rearmed.attention, null);
+  const ciBounce = stackBlockers(stack([layer({ ciStatus: "failure", checks: { ...green, failure: 1, success: 1, failingName: "lint" } })],
+    { autoEnqueueWhenReady: true }), [bounce()]);
+  assert.equal(ciBounce.reason, "ci_failed");
+});
+
+test("#9866: an armed stack Auto land has not finished a decision on for over 15 minutes is attention", () => {
+  const stamped = (minutes: number | null, overrides: Partial<StackDto> = {}) => stack([layer({ checks: green, ...approvedAtHead })], {
+    autoEnqueueWhenReady: true, ...(minutes === null ? {} : { autoLandDecidedAt: factsAgo(minutes) }), ...overrides,
+  });
+  const late = stackBlockers(stamped(16), [], {}, FACTS_NOW);
+  assert.equal(late.reason, "auto_land_not_deciding");
+  assert.deepEqual(late.attention, { prNumber: 42, headSha: HEAD, blocker: "Auto land has not finished a decision on this stack for 16m", bounceKind: null });
+  assert.equal(late.repair?.kind, "auto_land_waiting");
+  assert.equal(late.repair?.kind === "auto_land_waiting" ? late.repair.reason : null, "auto_land_not_deciding");
+  assert.match(late.repair?.steps ?? "", /do not patch or push for this/);
+  assert.equal(stackBlockers(stamped(14), [], {}, FACTS_NOW).attention, null);
+  assert.equal(stackBlockers(stamped(null), [], {}, FACTS_NOW).attention, null);
+  assert.equal(stackBlockers(stamped(null, { autoLandDecidedAt: null }), [], {}, FACTS_NOW).attention, null);
+  assert.equal(stackBlockers(stamped(16, { autoEnqueueWhenReady: false }), [], {}, FACTS_NOW).attention, null);
+  const live = { ...bounce(), id: "live", state: "queued" as const, bounceDetail: null, finishedAt: null,
+    enqueuedAt: factsAgo(1), attempts: 0, verifyHeadSha: null };
+  assert.equal(stackBlockers(stamped(60), [live], {}, FACTS_NOW).attention, null);
+  assert.equal(stackBlockers(stamped(16, { layers: [layer(redCi)] }), [], {}, FACTS_NOW).reason, "ci_failed");
+});
+
+test("#9866: findings Cyclone is due to take hold the other blockers on the PR for 10 minutes, and stay Cyclone's for 30", () => {
+  const fresh = (minutes: number, overrides: Partial<StackDto> = {}) => stack([changesRequested({
+    ...redCi, cycloneFindingsTakenAtHead: false, vortexReview: { ...done(HEAD), settled_at: factsAgo(minutes) },
+  })], overrides);
+  const held = stackBlockers(fresh(9), [], {}, FACTS_NOW);
+  assert.equal(held.attention, null);
+  assert.equal(held.held, null);
+  assert.deepEqual(held.busy.map((entry) => entry.agent), ["cyclone"]);
+  assert.equal(held.cycloneDue, true);
+  const named = stackBlockers(fresh(10), [], {}, FACTS_NOW);
+  assert.equal(named.reason, "ci_failed");
+  assert.deepEqual(named.busy, []);
+  assert.equal(named.cycloneDue, true);
+  assert.equal(stackBlockers(fresh(9, { cyclonePatchOff: "repo_auto_patch_off" }), [], {}, FACTS_NOW).reason, "ci_failed");
+  const findingsOnly = (minutes: number) => stackBlockers(stack([changesRequested({ checks: green, cycloneFindingsTakenAtHead: false,
+    vortexReview: { ...done(HEAD), settled_at: factsAgo(minutes) } })]), [], {}, FACTS_NOW);
+  assert.equal(findingsOnly(29).attention, null);
+  assert.equal(findingsOnly(30).reason, "vortex_findings_need_person");
+  const draft = stackBlockers(stack([changesRequested({ draft: true, cycloneFindingsTakenAtHead: false,
+    vortexReview: { ...done(HEAD), settled_at: factsAgo(5) } })]), [], {}, FACTS_NOW);
+  assert.equal(draft.attention, null);
+  assert.deepEqual([draft.held?.actAfter, draft.held?.waitingOn], ["agents_idle", ["cyclone"]]);
 });

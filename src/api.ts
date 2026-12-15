@@ -2001,21 +2001,31 @@ export type PrFindingDismissResult = {
   };
   stack_id: string | null;
   threads?: Array<{ finding_id: string; state: "resolved" | "already_resolved" | "not_found" | "refused" | "failed" }>;
+  replied_threads?: string[];
 };
 
-export function dismissThreadsLine(result: Pick<PrFindingDismissResult, "threads">): string | null {
+export function dismissThreadsLine(result: Pick<PrFindingDismissResult, "threads" | "replied_threads">): string | null {
   const threads = result.threads ?? [];
-  if (threads.length === 0) return null;
+  const replied = result.replied_threads ?? [];
+  const repliedLine = replied.length
+    ? [`Vortex replied in the thread of ${replied.join(", ")} with the dismissal reason.`]
+    : [];
+  if (threads.length === 0) return repliedLine.length ? repliedLine.join(" ") : null;
   const closed = threads.filter((thread) => thread.state === "resolved" || thread.state === "already_resolved").length;
   const failed = threads.filter((thread) => thread.state === "failed").map((thread) => thread.finding_id);
   const missing = threads.filter((thread) => thread.state === "not_found").map((thread) => thread.finding_id);
   const refused = threads.filter((thread) => thread.state === "refused").map((thread) => thread.finding_id);
   return [
+    ...repliedLine,
     `GitHub threads: ${closed} of ${threads.length} resolved.`,
     ...(failed.length ? [`Could not resolve ${failed.join(", ")}; run the same dismissal again to retry.`] : []),
     ...(missing.length ? [`No thread found for ${missing.join(", ")}.`] : []),
     ...(refused.length
-      ? [`Mergestorm cannot resolve threads on this repository; resolve ${refused.join(", ")} on GitHub. The dismissal is recorded.`]
+      ? [
+          `GitHub would not let Mergestorm close ${refused.join(", ")}: closing a conversation needs an app with write access to the repository's code, and Vortex only reads code. ` +
+            `If Mergestorm Surge is not installed on this repository, install it (${SURGE_INSTALL_URL}) and Mergestorm closes them from then on; if it is installed, check that it has write access to the repository's contents. ` +
+            `Until then, resolve ${refused.join(", ")} on GitHub. The dismissal is recorded.`,
+        ]
       : []),
   ].join(" ");
 }

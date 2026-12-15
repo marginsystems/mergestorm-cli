@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ApiFetchInit, ApiFetchResult } from "./api.js";
-import type { MergeQueueBounceKind, StackDto, StackLayerDto, MergeQueueEntryDto } from "./stack-dto.js";
+import type { MergeQueueBounceKind, StackDto, StackLayerDto, MergeQueueEntryDto, StackVerdict } from "./stack-dto.js";
+import { stackVerdict } from "./stack-verdict.js";
 import {
   pollStackWatch, StackWatchError, StackWatchTimeoutError,
   STACK_WATCH_CLOSING_READ_RESERVE_MS, STACK_WATCH_DEADLINE_SNAPSHOT_TIMEOUT_MS, STACK_WATCH_ONE_SHOT_READ_TIMEOUT_MS,
@@ -1895,4 +1896,80 @@ test("a rate limit after the first snapshot says the poll read the stack", async
   const before = await pollStackWatch(cfg, "stack", { ...h.options, timeoutMs: 60_000 }).then(() => null, (e: unknown) => e);
   assert.ok(before instanceof StackWatchError);
   assert.equal(before.readSnapshot, false);
+});
+
+function serverVerdict(overrides: Partial<StackVerdict> = {}): StackVerdict {
+  return { ...stackVerdict(stack(), [], {}, 0), ...overrides };
+}
+const redCiLayer = layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } });
+
+test("a verdict that disagrees with the local rule is what the watch reports", async () => {
+  const red = harness({ ...stack([redCiLayer]), verdict: serverVerdict({ state: "waiting", reason: "auto_land_off", blocker: null }) });
+  red.options.timeoutMs = 0;
+  const quiet = await pollStackWatch(cfg, "stack", red.options);
+  assert.equal(stackBlockers(stack([redCiLayer])).attention?.blocker, "CI failed — lint");
+  assert.equal(quiet.status, "waiting");
+  assert.equal(quiet.blocker, null);
+  assert.equal(quiet.repair, null);
+  assert.deepEqual(quiet.cursor, { stackId: "stack", enrolledHeadSha: HEAD });
+
+  const clean = harness({ ...stack(), verdict: serverVerdict({
+    state: "attention", reason: "bounce", blocker: "Merge queue bounced", bounceKind: "merge_failed", prNumber: 42, headSha: HEAD,
+    cursor: { bounceId: "server-bounce", afterFinishedAt: "2026-01-01T00:01:00.000Z" },
+  }) });
+  clean.options.timeoutMs = 0;
+  const loud = await pollStackWatch(cfg, "stack", clean.options);
+  assert.equal(stackBlockers(stack()).attention, null);
+  assert.equal(loud.status, "attention");
+  assert.equal(loud.blocker, "Merge queue bounced");
+  assert.equal(loud.bounceKind, "merge_failed");
+  assert.deepEqual(loud.cursor, { stackId: "stack", enrolledHeadSha: HEAD, bounceId: "server-bounce", afterFinishedAt: "2026-01-01T00:01:00.000Z" });
+  assert.equal(loud.watch.done, false);
+  assert.equal(loud.watch.next?.args.bounce_id, "server-bounce");
+});
+
+test("a stack with no verdict, or a verdict of another schema, gets today's envelope from the local rule", async () => {
+  const today = harness(stack([redCiLayer]));
+  today.options.timeoutMs = 0;
+  const expected = await pollStackWatch(cfg, "stack", today.options);
+  assert.equal(expected.status, "attention");
+  const other = harness({ ...stack([redCiLayer]),
+    verdict: serverVerdict({ schema: "mergestorm.stack_verdict/v2" as StackVerdict["schema"], state: "waiting", blocker: null }) });
+  other.options.timeoutMs = 0;
+  assert.deepEqual(await pollStackWatch(cfg, "stack", other.options), expected);
+  const none = harness({ ...stack([redCiLayer]), verdict: null });
+  none.options.timeoutMs = 0;
+  assert.deepEqual(await pollStackWatch(cfg, "stack", none.options), expected);
+});
+
+test("the enrich read carries the watch cursor after the first read, and the envelope cursor keeps the client's own fields", async () => {
+  const seenAt = "2026-01-01T00:05:00.000Z";
+  const h = harness({ ...stack(), verdict: serverVerdict({ state: "waiting", cursor: { bounceId: "b-1", afterFinishedAt: "2026-01-01T00:01:00.000Z" } }) });
+  let enrichReads = 0;
+  h.state.respond = (route) => {
+    if (!route.includes("/enrich")) return undefined;
+    enrichReads += 1;
+    if (enrichReads === 1) return undefined;
+    return { status: 200, body: { stacks: [{ ...stack(), verdict: serverVerdict({
+      state: "attention", reason: "auto_land_ci_pending", blocker: "CI pending for 40m", prNumber: 42, headSha: HEAD,
+      cursor: { ciPendingSeenAt: seenAt },
+    }) }] } };
+  };
+  const envelope = await pollStackWatch(cfg, "stack", h.options);
+  const enrich = h.calls.map((call) => call.route).filter((route) => route.includes("/enrich"));
+  assert.equal(enrich[0], "/api/v1/stacks/enrich?stackId=stack");
+  assert.equal(enrich[1], "/api/v1/stacks/enrich?stackId=stack&bounce_id=b-1&after_finished_at=2026-01-01T00%3A01%3A00.000Z");
+  assert.equal(envelope.status, "attention");
+  assert.equal(envelope.blocker, "CI pending for 40m");
+  assert.deepEqual(envelope.cursor, { stackId: "stack", enrolledHeadSha: HEAD, ciPendingSeenAt: seenAt });
+});
+
+test("a resumed watch sends its cursor on the first enrich read and leaves out values the server would refuse", async () => {
+  const h = harness({ ...stack(), verdict: serverVerdict({ state: "waiting", cursor: { queueStalledSeenAt: "2026-01-01T00:02:00.000Z" } }) });
+  h.options.timeoutMs = 0;
+  const envelope = await pollStackWatch(cfg, "stack", { ...h.options, cursor: {
+    stackId: "stack", enrolledHeadSha: NEXT, queueStalledSeenAt: "2026-01-01T00:02:00.000Z", ciPendingSeenAt: "yesterday", bounceId: "bad id",
+  } });
+  assert.equal(h.calls[0]?.route, "/api/v1/stacks/enrich?stackId=stack&queue_stalled_seen=2026-01-01T00%3A02%3A00.000Z");
+  assert.deepEqual(envelope.cursor, { stackId: "stack", enrolledHeadSha: NEXT, queueStalledSeenAt: "2026-01-01T00:02:00.000Z" });
 });

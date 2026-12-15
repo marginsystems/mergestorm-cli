@@ -496,6 +496,7 @@ export type StackDto = {
     attempts: number | null;
     detail: string | null;
   } | null;
+  autoLandDecidedAt?: string | null;
   /**
    * Per-stack Vortex auto-review override. `null` (or missing) follows the
    * repository setting and then the account `auto_review_enabled` flag; a
@@ -543,6 +544,7 @@ export type StackDto = {
   layers: StackLayerDto[];
   /** Present when a review-unit row exists for this stack. */
   unit?: StackUnitDto;
+  verdict?: StackVerdict | null;
 };
 
 export type MergeQueueEntryState =
@@ -596,47 +598,94 @@ export const BOUNCE_KIND_LABELS: Readonly<Record<MergeQueueBounceKind, string>> 
   vortex_review: "Vortex review",
 };
 
-export const AUTO_LAND_WAIT_WORDS: Readonly<Record<string, string>> = {
-  mergeability_unknown: "GitHub has not said whether this PR can merge into its base",
-  members_remaining: "a PR that is not a layer of this stack is still open on the stack branch",
-  stack_dirty: "this layer is not clean (it has a conflict or needs a restack)",
-  must_consolidate: "this PR's base is not the stack's land target, and the stack has no review unit to promote it into",
-  missing_head: "GitHub returned no head commit for this PR",
-  pr_draft: "this PR is a draft",
-  trunk_in_land_target_without_land_pr: "the stack's commits are already in the land target, but no merged land PR was found",
-  land_pr_push_unreviewed: "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head",
-  land_pr_head_unexplained: "GitHub's activity list for the stack trunk does not show the push that made the land PR head",
-  conflict_unchanged: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since",
-  land_pr_unavailable: "the land PR cannot be opened or found",
-  github_unreadable: "Mergestorm cannot read this PR from GitHub",
-  land_gate_failed: "the check before landing keeps failing with an error",
-  readiness_check_failed: "the readiness check for this PR keeps failing with an error",
-  layer_without_pr: "a layer of this stack has no pull request",
-  parked_base: "this PR's base is a parked branch (mg-park-*) and has not been moved back",
-  pr_not_open: "GitHub shows this PR merged or closed, but the stack still lists it as open",
-  stack_without_unit: "the stack has more than one open layer but no review unit to promote them into",
-  ci_error: "CI reported an error on this head",
-  ci_unknown: "CI on this head is in a state Mergestorm cannot read",
-  ci_missing: "no CI run exists for this head",
-  cyclone_running: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)",
-  pr_not_mergeable: "GitHub or Mergestorm's merge check says this PR does not merge cleanly into its base",
-  layer_conflict: "this layer is marked as conflicting with its base",
-  retarget_failed: "moving this PR onto the stack branch failed at this head",
-  members_unreadable: "Mergestorm cannot read the review unit's promoted layers",
-  land_pr_head_moved: "the land PR's head moved after the land check passed",
-  missing_base: "GitHub returned no base commit for this PR",
-  unit_not_live: "the stack's review unit has landed or been abandoned, but a layer is still open",
-  layer_closed: "a layer was closed without merging, and Auto land waits for it to be reopened",
-  not_ready: "the readiness check says this PR is not ready and gives no reason",
-  seam_pending: "the integration review of this layer on the stack branch has not started",
-  seam_reviewing: "the integration review of this layer on the stack branch is running",
-  seam_pending_rereview: "the integration review of this layer on the stack branch waits for a re-review",
-  seam_findings: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear",
-  seam_failed: "the integration review of this layer on the stack branch failed",
-};
+export type AutoLandWaitEscalation = "now" | "ci_pending" | "vortex" | "attempts" | "ci_unreadable" | "aged";
+
+export type AutoLandWaitRow = { words: string; mover: StackVerdictMover; escalation: AutoLandWaitEscalation };
+
+export const AUTO_LAND_WAITS = {
+  mergeability_unknown: { words: "GitHub has not said whether this PR can merge into its base", mover: "github", escalation: "aged" },
+  members_remaining: { words: "a PR that is not a layer of this stack is still open on the stack branch", mover: "person", escalation: "now" },
+  stack_dirty: { words: "this layer is not clean (it has a conflict or needs a restack)", mover: "person", escalation: "aged" },
+  must_consolidate: { words: "this PR's base is not the stack's land target, and the stack has no review unit to promote it into", mover: "person", escalation: "aged" },
+  missing_head: { words: "GitHub returned no head commit for this PR", mover: "github", escalation: "aged" },
+  pr_draft: { words: "this PR is a draft", mover: "person", escalation: "aged" },
+  trunk_in_land_target_without_land_pr: { words: "the stack's commits are already in the land target, but no merged land PR was found", mover: "person", escalation: "aged" },
+  land_pr_push_unreviewed: { words: "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head", mover: "vortex", escalation: "aged" },
+  land_pr_head_unexplained: { words: "GitHub's activity list for the stack trunk does not show the push that made the land PR head", mover: "github", escalation: "aged" },
+  conflict_unchanged: { words: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since", mover: "person", escalation: "aged" },
+  land_pr_unavailable: { words: "the land PR cannot be opened or found", mover: "person", escalation: "aged" },
+  github_unreadable: { words: "Mergestorm cannot read this PR from GitHub", mover: "github", escalation: "aged" },
+  land_gate_failed: { words: "the check before landing keeps failing with an error", mover: "auto_land", escalation: "aged" },
+  readiness_check_failed: { words: "the readiness check for this PR keeps failing with an error", mover: "auto_land", escalation: "aged" },
+  layer_without_pr: { words: "a layer of this stack has no pull request", mover: "person", escalation: "aged" },
+  parked_base: { words: "this PR's base is a parked branch (mg-park-*) and has not been moved back", mover: "auto_land", escalation: "aged" },
+  pr_not_open: { words: "GitHub shows this PR merged or closed, but the stack still lists it as open", mover: "auto_land", escalation: "aged" },
+  stack_without_unit: { words: "the stack has more than one open layer but no review unit to promote them into", mover: "person", escalation: "aged" },
+  ci_error: { words: "CI reported an error on this head", mover: "person", escalation: "aged" },
+  ci_unknown: { words: "CI on this head is in a state Mergestorm cannot read", mover: "ci", escalation: "aged" },
+  ci_missing: { words: "no CI run exists for this head", mover: "ci", escalation: "aged" },
+  ci_none: { words: "no CI check has reported on this head", mover: "ci", escalation: "aged" },
+  ci_neutral: { words: "CI on this head finished without a passing check", mover: "ci", escalation: "aged" },
+  cyclone_running: { words: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)", mover: "cyclone", escalation: "aged" },
+  pr_not_mergeable: { words: "GitHub or Mergestorm's merge check says this PR does not merge cleanly into its base", mover: "person", escalation: "aged" },
+  layer_conflict: { words: "this layer is marked as conflicting with its base", mover: "person", escalation: "aged" },
+  retarget_failed: { words: "moving this PR onto the stack branch failed at this head", mover: "auto_land", escalation: "aged" },
+  members_unreadable: { words: "Mergestorm cannot read the review unit's promoted layers", mover: "auto_land", escalation: "aged" },
+  land_pr_head_moved: { words: "the land PR's head moved after the land check passed", mover: "auto_land", escalation: "aged" },
+  missing_base: { words: "GitHub returned no base commit for this PR", mover: "github", escalation: "aged" },
+  unit_not_live: { words: "the stack's review unit has landed or been abandoned, but a layer is still open", mover: "person", escalation: "aged" },
+  layer_closed: { words: "a layer was closed without merging, and Auto land waits for it to be reopened", mover: "person", escalation: "aged" },
+  not_ready: { words: "the readiness check says this PR is not ready and gives no reason", mover: "auto_land", escalation: "aged" },
+  seam_pending: { words: "the integration review of this layer on the stack branch has not started", mover: "vortex", escalation: "aged" },
+  seam_reviewing: { words: "the integration review of this layer on the stack branch is running", mover: "vortex", escalation: "aged" },
+  seam_pending_rereview: { words: "the integration review of this layer on the stack branch waits for a re-review", mover: "vortex", escalation: "aged" },
+  seam_findings: { words: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear", mover: "cyclone", escalation: "aged" },
+  seam_failed: { words: "the integration review of this layer on the stack branch failed", mover: "person", escalation: "aged" },
+  ci_failure: { words: "a check on this head failed", mover: "person", escalation: "now" },
+  ci_pending: { words: "a check on this head has not finished", mover: "ci", escalation: "ci_pending" },
+  vortex_not_green: { words: "this head has no approving Vortex review", mover: "vortex", escalation: "vortex" },
+  promote_merge_failed: { words: "merging this layer into the stack branch failed", mover: "auto_land", escalation: "attempts" },
+  check_runs_unreadable: { words: "Mergestorm cannot read the check runs on this head", mover: "github", escalation: "ci_unreadable" },
+  commit_statuses_unreadable: { words: "Mergestorm cannot read the commit statuses on this head", mover: "github", escalation: "ci_unreadable" },
+  ci_unreadable: { words: "Mergestorm cannot read the check runs and commit statuses on this head", mover: "github", escalation: "ci_unreadable" },
+  unit_abandoned: { words: "the stack's review unit was abandoned and a layer is still open", mover: "person", escalation: "aged" },
+  db_write_failed: { words: "Mergestorm could not save the result of the check before landing", mover: "auto_land", escalation: "aged" },
+  no_commits_between: { words: "the stack branch has no commits the land target lacks, and its head cannot be read", mover: "auto_land", escalation: "aged" },
+  undeclared: { words: "Auto land waits for a reason this version does not name", mover: "auto_land", escalation: "aged" },
+} as const satisfies Record<string, AutoLandWaitRow>;
+
+export type AutoLandWaitReason = keyof typeof AUTO_LAND_WAITS;
+
+export type AutoLandWaitReasonOf<E extends AutoLandWaitEscalation> = {
+  [K in AutoLandWaitReason]: (typeof AUTO_LAND_WAITS)[K]["escalation"] extends E ? K : never;
+}[AutoLandWaitReason];
+
+export function isAutoLandWaitReason(reason: string): reason is AutoLandWaitReason {
+  return Object.hasOwn(AUTO_LAND_WAITS, reason);
+}
+
+export function autoLandWaitRow(reason: string): AutoLandWaitRow {
+  return isAutoLandWaitReason(reason)
+    ? AUTO_LAND_WAITS[reason]
+    : { ...AUTO_LAND_WAITS.undeclared, words: reason.replaceAll("_", " ") };
+}
+
+function autoLandWaitColumn<K extends keyof AutoLandWaitRow>(column: K): Readonly<Record<string, AutoLandWaitRow[K]>> {
+  return Object.fromEntries(
+    Object.entries(AUTO_LAND_WAITS as Record<string, AutoLandWaitRow>).map(([reason, row]) => [reason, row[column]]),
+  );
+}
+
+export const AUTO_LAND_WAIT_WORDS: Readonly<Record<string, string>> = autoLandWaitColumn("words");
+
+export const AUTO_LAND_WAIT_MOVERS: Readonly<Record<string, StackVerdictMover>> = autoLandWaitColumn("mover");
+
+export function autoLandWaitMover(reason: string): StackVerdictMover {
+  return autoLandWaitRow(reason).mover;
+}
 
 export function autoLandWaitWords(reason: string): string {
-  return AUTO_LAND_WAIT_WORDS[reason] ?? reason.replaceAll("_", " ");
+  return autoLandWaitRow(reason).words;
 }
 
 export function mergeQueueBounceLabel(entry: MergeQueueEntryDto): string {
@@ -750,4 +799,228 @@ export type MergeQueueEntryDto = {
   claimedAt?: string | null;
   aheadInRepo?: MergeQueueAheadDto | null;
   repoQueue?: MergeQueueRepoQueueDto | null;
+};
+
+export type StackBlocker = {
+  prNumber: number;
+  headSha: string | null;
+  blocker: string;
+  bounceKind: string | null;
+};
+
+export type StackAgentBusy = {
+  prNumber: number;
+  headSha: string | null;
+  agent: "vortex" | "cyclone";
+  blocker: string;
+};
+
+export type StackBusyAgent = StackAgentBusy["agent"];
+
+export type StackHeldBlocker = StackBlocker & {
+  actAfter: "agents_idle";
+  waitingOn: StackBusyAgent[];
+};
+
+export type StackLayerAgents = {
+  prNumber: number;
+  headSha: string | null;
+  vortexStatus: StackLayerDto["vortexStatus"];
+  cycloneStatus: StackLayerDto["cycloneStatus"];
+  vortexReview: { status: string; headSha: string | null; pass: number | null } | null;
+  busy: { vortex: boolean; cyclone: boolean };
+};
+
+export type StackRepairHint =
+  | {
+    kind: "restack_conflict" | "merge_conflict";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    liveParent: string | null;
+    files: string[];
+    steps: string;
+    note?: string;
+  }
+  | {
+    kind: "ci_failure";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    failingCheck: string | null;
+    steps: string;
+    note?: string;
+  }
+  | {
+    kind: "vortex_findings";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    handoff: string | null;
+    findings: string;
+    steps: string;
+  }
+  | {
+    kind: "unit_abandoned";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    steps: string;
+  }
+  | {
+    kind: "restack_failed";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    liveParent: string | null;
+    restackKind: string;
+    steps: string;
+  }
+  | {
+    kind: "seam_review_stuck";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    seamState: string;
+    steps: string;
+  }
+  | {
+    kind: "auto_land_off";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    bounceKind: string;
+    steps: string;
+  }
+  | {
+    kind: "auto_land_switched_off";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    offReason: AutoLandOffReason;
+    steps: string;
+  }
+  | {
+    kind: "ci_pending" | "vortex_not_green";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    since: string;
+    steps: string;
+  }
+  | {
+    kind: "ci_unreadable" | "auto_land_waiting";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    since: string;
+    reason: string;
+    steps: string;
+  }
+  | {
+    kind: "cyclone_stalled";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    runSha: string | null;
+    since: string | null;
+    steps: string;
+  }
+  | {
+    kind: "queue_stalled";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    since: string | null;
+    waitReason: string | null;
+    steps: string;
+  }
+  | {
+    kind: "members_remaining" | "vortex_failed";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    detail: string | null;
+    steps: string;
+  }
+  | {
+    kind: "land_pr_unavailable";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    detail: string | null;
+    steps: string;
+  }
+  | {
+    kind: "vortex_skipped";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    skipReason: string;
+    steps: string;
+  }
+  | {
+    kind: "promote_failed";
+    prNumber: number;
+    headSha: string | null;
+    branch: string;
+    attempts: number;
+    message: string | null;
+    steps: string;
+  };
+
+export type StackLandGatePending = {
+  prNumber: number;
+  headSha: string | null;
+  reason: string;
+};
+
+export type StackQueueWait = {
+  prNumber: number;
+  headSha: string | null;
+  text: string;
+  since: string | null;
+  waitReason: string | null;
+};
+
+export const STACK_VERDICT_SCHEMA = "mergestorm.stack_verdict/v1" as const;
+
+export type StackVerdictState = "progressing" | "waiting" | "attention" | "landed" | "gone";
+
+export type StackVerdictMover = "vortex" | "cyclone" | "auto_land" | "queue" | "ci" | "github" | "person";
+
+export type StackVerdictCursor = {
+  bounceId?: string | null;
+  afterFinishedAt?: string | null;
+  ciFailureSeen?: string | null;
+  ciPendingSeenAt?: string | null;
+  queueStalledSeenAt?: string | null;
+};
+
+export type StackVerdictDetail = {
+  issues: StackBlocker[];
+  currentCandidate: { prNumber: number; headSha: string | null } | null;
+  busy: StackAgentBusy[];
+  waitingOn: StackBusyAgent[];
+  agents: StackLayerAgents | null;
+  landGatePending: StackLandGatePending | null;
+  queueWait: StackQueueWait | null;
+};
+
+export type StackVerdict = {
+  schema: typeof STACK_VERDICT_SCHEMA;
+  decidedAt: string;
+  state: StackVerdictState;
+  reason: string | null;
+  nextMover: StackVerdictMover | null;
+  escalatesAt: string | null;
+  actAfter: StackHeldBlocker["actAfter"] | null;
+  key: string;
+  prNumber: number | null;
+  headSha: string | null;
+  blocker: string | null;
+  bounceKind: string | null;
+  repair: StackRepairHint | null;
+  detail: StackVerdictDetail;
+  cursor: StackVerdictCursor;
 };

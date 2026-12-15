@@ -1,5 +1,8 @@
 import {
-  AUTO_LAND_WAIT_WORDS,
+  AUTO_LAND_WAITS,
+  AUTO_RESOLVE_ENQUEUE_GRACE_MS,
+  autoLandWaitRow,
+  type AutoLandWaitReasonOf,
   autoLandWaitWords,
   CYCLONE_CI_FIX_HELD_REASON,
   CYCLONE_FIX_HELD_REASON,
@@ -7,22 +10,34 @@ import {
   mergeQueueBounceLabel,
   restackRetryPending,
   STACK_AGENT_PATCHING_STALE_MS,
+  STACK_AGENT_QUEUED_STALE_MS,
   stalledCycloneRun,
   type AutoLandOffReason,
   type MergeQueueEntryDto,
   type StackAgentRun,
   type StackAgentsBusy,
   type StackDto,
+  type StackAgentBusy,
+  type StackBlocker,
+  type StackHeldBlocker,
+  type StackLandGatePending,
+  type StackLayerAgents,
   type StackLayerDto,
+  type StackQueueWait,
+  type StackRepairHint,
 } from "./stack-dto.js";
 import type { StackWatchCursor } from "./stack-watch.js";
 
-export type StackBlocker = {
-  prNumber: number;
-  headSha: string | null;
-  blocker: string;
-  bounceKind: string | null;
-};
+export type {
+  StackAgentBusy,
+  StackBlocker,
+  StackBusyAgent,
+  StackHeldBlocker,
+  StackLandGatePending,
+  StackLayerAgents,
+  StackQueueWait,
+  StackRepairHint,
+} from "./stack-dto.js";
 
 export type StackBlockerReason =
   | "restack_conflict"
@@ -51,6 +66,7 @@ export type StackBlockerReason =
   | "auto_land_promote_failed"
   | "auto_land_ci_unreadable"
   | "auto_land_waited"
+  | "auto_land_not_deciding"
   | "queue_stalled"
   | "cyclone_stalled"
   | "land_pr_missing";
@@ -58,173 +74,6 @@ export type StackBlockerReason =
 type ClassifiedStackBlocker = StackBlocker & { reason: StackBlockerReason };
 
 type NamedBlocker = { blocker: string; reason: StackBlockerReason };
-
-export type StackAgentBusy = {
-  prNumber: number;
-  headSha: string | null;
-  agent: "vortex" | "cyclone";
-  blocker: string;
-};
-
-export type StackBusyAgent = StackAgentBusy["agent"];
-
-export type StackHeldBlocker = StackBlocker & {
-  actAfter: "agents_idle";
-  waitingOn: StackBusyAgent[];
-};
-
-export type StackLayerAgents = {
-  prNumber: number;
-  headSha: string | null;
-  vortexStatus: StackLayerDto["vortexStatus"];
-  cycloneStatus: StackLayerDto["cycloneStatus"];
-  vortexReview: { status: string; headSha: string | null; pass: number | null } | null;
-  busy: { vortex: boolean; cyclone: boolean };
-};
-
-export type StackRepairHint =
-  | {
-    kind: "restack_conflict" | "merge_conflict";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    liveParent: string | null;
-    files: string[];
-    steps: string;
-    note?: string;
-  }
-  | {
-    kind: "ci_failure";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    failingCheck: string | null;
-    steps: string;
-    note?: string;
-  }
-  | {
-    kind: "vortex_findings";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    handoff: string | null;
-    findings: string;
-    steps: string;
-  }
-  | {
-    kind: "unit_abandoned";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    steps: string;
-  }
-  | {
-    kind: "restack_failed";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    liveParent: string | null;
-    restackKind: string;
-    steps: string;
-  }
-  | {
-    kind: "seam_review_stuck";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    seamState: string;
-    steps: string;
-  }
-  | {
-    kind: "auto_land_off";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    bounceKind: string;
-    steps: string;
-  }
-  | {
-    kind: "auto_land_switched_off";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    offReason: AutoLandOffReason;
-    steps: string;
-  }
-  | {
-    kind: "ci_pending" | "vortex_not_green";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    since: string;
-    steps: string;
-  }
-  | {
-    kind: "ci_unreadable" | "auto_land_waiting";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    since: string;
-    reason: string;
-    steps: string;
-  }
-  | {
-    kind: "cyclone_stalled";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    runSha: string | null;
-    since: string | null;
-    steps: string;
-  }
-  | {
-    kind: "queue_stalled";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    since: string | null;
-    waitReason: string | null;
-    steps: string;
-  }
-  | {
-    kind: "members_remaining" | "vortex_failed";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    detail: string | null;
-    steps: string;
-  }
-  | {
-    kind: "land_pr_unavailable";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    detail: string | null;
-    steps: string;
-  }
-  | {
-    kind: "vortex_skipped";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    skipReason: string;
-    steps: string;
-  }
-  | {
-    kind: "promote_failed";
-    prNumber: number;
-    headSha: string | null;
-    branch: string;
-    attempts: number;
-    message: string | null;
-    steps: string;
-  };
-
-export type StackLandGatePending = {
-  prNumber: number;
-  headSha: string | null;
-  reason: string;
-};
 
 export function landGateIsPending(reason: string | null | undefined): boolean {
   const token = reason?.trim().replace(/^landing blocked:\s*/i, "").match(/^[a-z_]+/i)?.[0] ?? "";
@@ -334,12 +183,36 @@ function cycloneNotRunAtHead(layer: StackLayerDto, nowMs: number): boolean {
   return Number.isFinite(settledMs) && nowMs - settledMs >= CYCLONE_NOT_RUN_ATTENTION_MS;
 }
 
+function cyclonePatchOffReason(stack: StackDto): string | null {
+  return stack.cyclonePatchOff ?? (stack.autoPatchOverride === false ? "auto_patch_off" : null);
+}
+
 function cycloneHandoffAtHead(stack: StackDto, layer: StackLayerDto, nowMs: number): string | null {
   if (sameHead(layer.cycloneHandoff?.headSha, layer.headSha)) return layer.cycloneHandoff!.reason;
   if (layer.cycloneStatus === "failed") return "failed";
-  const off = stack.cyclonePatchOff ?? (stack.autoPatchOverride === false ? "auto_patch_off" : null);
+  const off = cyclonePatchOffReason(stack);
   if (off) return off;
   return cycloneNotRunAtHead(layer, nowMs) ? CYCLONE_NOT_RUN_REASON : null;
+}
+
+function cyclonePatchingAtHead(layer: StackLayerDto): boolean {
+  return layer.cycloneStatus === "patching" || (layer.agentRuns ?? []).some((run) =>
+    !run.finishedAt && run.agent === "cyclone" && run.status === "patching" && (!run.sha || sameHead(run.sha, layer.headSha)));
+}
+
+function cycloneDueAtHead(stack: StackDto, layer: StackLayerDto): boolean {
+  const review = layer.vortexReview;
+  if (layer.vortexStatus !== "findings" || review?.status !== "done" || !sameHead(review.head_sha, layer.headSha)) return false;
+  if (sameHead(layer.cycloneHandoff?.headSha, layer.headSha) || layer.cycloneStatus === "failed") return false;
+  return !cyclonePatchOffReason(stack) && !cyclonePatchingAtHead(layer);
+}
+
+const CYCLONE_EXPECTED_HOLD_MS = 10 * 60_000;
+
+function cycloneExpectedAtHead(stack: StackDto, layer: StackLayerDto, nowMs: number): boolean {
+  if (!cycloneDueAtHead(stack, layer)) return false;
+  const settledMs = Date.parse(layer.vortexReview?.settled_at ?? "");
+  return Number.isFinite(settledMs) && nowMs - settledMs < CYCLONE_EXPECTED_HOLD_MS;
 }
 
 
@@ -751,6 +624,7 @@ function layerAttention(
     if (!queueJudges && vortexFindingsLeftForPerson(stack, layer, nowMs)) return hardBlock(VORTEX_FINDINGS_NEED_PERSON, "vortex_findings_need_person");
   }
   if (!bounce || !kind || recoverable || !layer || queue.some((entry) => ["queued", "running", "waiting"].includes(entry.state))) return none;
+  if (AUTO_LAND_DISARMING_BOUNCE_KINDS.includes(kind) && stack.autoEnqueueWhenReady === true) return none;
   if ((cursor.bounceId != null && cursor.bounceId === bounce.id) || (cursor.afterFinishedAt &&
     !(Date.parse(bounce.finishedAt ?? "") > Date.parse(cursor.afterFinishedAt)))) return none;
   // Compare with the observed promote/land head, never the enrollment or verify head.
@@ -827,12 +701,18 @@ const AUTO_LAND_CI_UNREADABLE_ATTENTION_MS = 10 * 60_000;
 const AUTO_LAND_CI_UNREADABLE_PREFIX = "Mergestorm cannot read ";
 const AUTO_LAND_WAITED_PREFIX = "Auto land has waited ";
 const AUTO_LAND_MEMBERS_REMAINING_PREFIX = "The land PR cannot be queued: ";
+const AUTO_LAND_NOT_DECIDING_ATTENTION_MS = 15 * 60_000;
+const AUTO_LAND_NOT_DECIDING_PREFIX = "Auto land has not finished a decision on this stack for ";
 
-const CI_UNREADABLE_WHAT: Readonly<Record<string, string>> = {
+const CI_UNREADABLE_WHAT: Readonly<Record<AutoLandWaitReasonOf<"ci_unreadable">, string>> = {
   check_runs_unreadable: "the check runs",
   commit_statuses_unreadable: "the commit statuses",
   ci_unreadable: "the check runs and commit statuses",
 };
+
+function ciUnreadableWhat(reason: string): string {
+  return (CI_UNREADABLE_WHAT as Readonly<Record<string, string>>)[reason] ?? "the checks";
+}
 
 const CI_UNREADABLE_PERMISSION: Readonly<Record<string, string>> = {
   check_runs_unreadable: "Checks: read",
@@ -908,6 +788,21 @@ function vortexWaitNamed(layer: StackLayerDto, waited: number, nowMs: number): N
   };
 }
 
+type WaitNamedAtOnce = (
+  wait: NonNullable<StackDto["autoLandWait"]>, layer: StackLayerDto, seen: CiFailureSeen | null, nowMs: number,
+) => NamedBlocker | null;
+
+const WAIT_NAMED_AT_ONCE: Readonly<Record<AutoLandWaitReasonOf<"now">, WaitNamedAtOnce>> = {
+  ci_failure: (wait, layer, seen, nowMs) => ciFailureSeenCovers(seen, layer, nowMs) ? null : {
+    blocker: wait.detail?.trim() ? `${AUTO_LAND_CI_FAILED_BLOCKER}. ${wait.detail.trim()}` : AUTO_LAND_CI_FAILED_BLOCKER,
+    reason: "ci_failed",
+  },
+  members_remaining: (wait) => ({
+    blocker: `${AUTO_LAND_MEMBERS_REMAINING_PREFIX}${wait.detail ?? AUTO_LAND_WAITS.members_remaining.words}`,
+    reason: "auto_land_members_remaining",
+  }),
+};
+
 function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
   seen: CiFailureSeen | null = null, ciPendingSeenAt: string | null = null): NamedBlocker | null {
   const wait = autoLandWaitOn(stack, layer);
@@ -915,12 +810,9 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
   const waited = waitedMs(wait.since, nowMs);
   if (waited == null) return null;
   const minutes = Math.floor(waited / 60_000);
-  switch (wait.reason) {
-    case "ci_failure":
-      return ciFailureSeenCovers(seen, layer, nowMs) ? null : {
-        blocker: wait.detail?.trim() ? `${AUTO_LAND_CI_FAILED_BLOCKER}. ${wait.detail.trim()}` : AUTO_LAND_CI_FAILED_BLOCKER,
-        reason: "ci_failed",
-      };
+  switch (autoLandWaitRow(wait.reason).escalation) {
+    case "now":
+      return (WAIT_NAMED_AT_ONCE as Readonly<Record<string, WaitNamedAtOnce>>)[wait.reason]?.(wait, layer, seen, nowMs) ?? null;
     case "ci_pending":
       return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
         ? {
@@ -928,35 +820,38 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
           reason: "auto_land_ci_pending",
         }
         : null;
-    case "members_remaining":
-      return {
-        blocker: `${AUTO_LAND_MEMBERS_REMAINING_PREFIX}${wait.detail ?? AUTO_LAND_WAIT_WORDS.members_remaining}`,
-        reason: "auto_land_members_remaining",
-      };
-    case "vortex_not_green":
+    case "vortex":
       return vortexWaitNamed(layer, waited, nowMs);
-    case "promote_merge_failed":
+    case "attempts":
       return (wait.attempts ?? 0) >= AUTO_LAND_PROMOTE_FAILED_ATTEMPTS
         ? {
           blocker: `${AUTO_LAND_PROMOTE_FAILED_PREFIX}${wait.attempts} times (merge_failed) — Auto land stopped retrying this head${wait.detail ? `: ${wait.detail}` : ""}`,
           reason: "auto_land_promote_failed",
         }
         : null;
-    default:
-      break;
+    case "ci_unreadable":
+      return ciUnreadableForGood(wait) || waited >= AUTO_LAND_CI_UNREADABLE_ATTENTION_MS
+        ? {
+          blocker: `${AUTO_LAND_CI_UNREADABLE_PREFIX}${ciUnreadableWhat(wait.reason)} on this head${wait.detail ? ` (${wait.detail})` : ""} — Auto land cannot tell whether CI passed`,
+          reason: "auto_land_ci_unreadable",
+        }
+        : null;
+    case "aged":
+      return waited >= AUTO_LAND_WAIT_ATTENTION_MS
+        ? { blocker: `${AUTO_LAND_WAITED_PREFIX}${minutes}m: ${autoLandWaitWords(wait.reason)}`, reason: "auto_land_waited" }
+        : null;
   }
-  const unreadable = CI_UNREADABLE_WHAT[wait.reason];
-  if (unreadable) {
-    return ciUnreadableForGood(wait) || waited >= AUTO_LAND_CI_UNREADABLE_ATTENTION_MS
-      ? {
-        blocker: `${AUTO_LAND_CI_UNREADABLE_PREFIX}${unreadable} on this head${wait.detail ? ` (${wait.detail})` : ""} — Auto land cannot tell whether CI passed`,
-        reason: "auto_land_ci_unreadable",
-      }
-      : null;
-  }
-  return waited >= AUTO_LAND_WAIT_ATTENTION_MS
-    ? { blocker: `${AUTO_LAND_WAITED_PREFIX}${minutes}m: ${autoLandWaitWords(wait.reason)}`, reason: "auto_land_waited" }
-    : null;
+}
+
+function autoLandNotDeciding(stack: StackDto, queue: readonly MergeQueueEntryDto[], nowMs: number): NamedBlocker | null {
+  if (stack.archivedAt || stack.autoEnqueueWhenReady !== true) return null;
+  if (queue.some((entry) => LIVE_QUEUE_STATES.includes(entry.state))) return null;
+  const decidedMs = Date.parse(stack.autoLandDecidedAt ?? "");
+  if (!Number.isFinite(decidedMs) || nowMs - decidedMs <= AUTO_LAND_NOT_DECIDING_ATTENTION_MS) return null;
+  return {
+    blocker: `${AUTO_LAND_NOT_DECIDING_PREFIX}${Math.floor((nowMs - decidedMs) / 60_000)}m`,
+    reason: "auto_land_not_deciding",
+  };
 }
 
 const MERGE_QUEUE_STALL_ATTENTION_MS = 45 * 60_000;
@@ -965,14 +860,6 @@ const MERGE_QUEUE_CEILING_MINUTES = MERGE_QUEUE_CEILING_MS / 60_000;
 const MERGE_QUEUE_CI_OBSERVATION_FRESH_MS = 15 * 60_000;
 const MERGE_QUEUE_STALLED_PREFIX = "Merge queue stuck: ";
 const LIVE_QUEUE_STATES: readonly string[] = ["queued", "running", "waiting"];
-
-export type StackQueueWait = {
-  prNumber: number;
-  headSha: string | null;
-  text: string;
-  since: string | null;
-  waitReason: string | null;
-};
 
 export type MergeQueueWait = {
   text: string;
@@ -1330,7 +1217,7 @@ export function stackRepair(
     };
   }
   if (wait && reason === "auto_land_ci_unreadable") {
-    const what = CI_UNREADABLE_WHAT[wait.reason] ?? "the checks";
+    const what = ciUnreadableWhat(wait.reason);
     const permission = CI_UNREADABLE_PERMISSION[wait.reason] ?? "Checks: read and Commit statuses: read";
     return {
       kind: "ci_unreadable",
@@ -1340,6 +1227,17 @@ export function stackRepair(
       since: wait.since,
       reason: wait.reason,
       steps: `GitHub has not let Mergestorm read ${what} for #${layer.prNumber} at ${layer.headSha ?? "its head"} since ${wait.since}${wait.detail ? ` (${wait.detail})` : ""}, so Auto land cannot tell whether CI passed and will not move this PR. Nothing on ${layer.branch} needs a change: do not patch or push for this. Tell the human: the Mergestorm GitHub App needs the permission ${permission} on ${stack.owner}/${stack.repo}. They open the app's installation on GitHub (Settings, then GitHub Apps or Installed GitHub Apps), accept the pending permission request, and check that ${stack.repo} is in the app's repository access. Auto land continues by itself once the read works. If GitHub itself is having an outage, the wait clears when it ends.`,
+    };
+  }
+  if (reason === "auto_land_not_deciding" && stack.autoLandDecidedAt) {
+    return {
+      kind: "auto_land_waiting",
+      prNumber: layer.prNumber,
+      headSha: layer.headSha ?? null,
+      branch: layer.branch,
+      since: stack.autoLandDecidedAt,
+      reason,
+      steps: `Auto land is on for this stack and has not finished deciding it since ${stack.autoLandDecidedAt}, so nothing will queue #${layer.prNumber} by itself until it does. GitHub or Mergestorm errors while Auto land reads the stack can cause this. Nothing on ${layer.branch} needs a change: do not patch or push for this. If it lasts, tell the human that Auto land has not finished a decision on this stack since ${stack.autoLandDecidedAt}. It ends by itself once a decision finishes. Do not toggle Auto land yourself, and do not retarget the PR base.`,
     };
   }
   if (wait && reason === "auto_land_waited") {
@@ -1447,10 +1345,10 @@ type FoundBlocker = {
   repair?: StackRepairHint | null;
 };
 
-function layerBusy(layer: StackLayerDto | undefined): boolean {
+function layerBusy(stack: StackDto, layer: StackLayerDto | undefined, nowMs: number): boolean {
   if (!layer) return false;
   const busy = layerAgentsBusy(layer);
-  return busy.cyclone || busy.vortex;
+  return busy.cyclone || busy.vortex || cycloneExpectedAtHead(stack, layer, nowMs);
 }
 
 function sameBlocker(a: Pick<StackBlocker, "prNumber" | "blocker">, b: Pick<StackBlocker, "prNumber" | "blocker">): boolean {
@@ -1501,6 +1399,10 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
         result = { blocker: `${AUTO_LAND_SWITCHED_OFF_PREFIX}${AUTO_LAND_SWITCHED_OFF_BY[offReason]}`,
           reason: "auto_land_switched_off", bounceKind: null };
       }
+    }
+    if (!result.blocker && selected) {
+      const late = autoLandNotDeciding(stack, queue, nowMs);
+      if (late) result = { ...late, bounceKind: null };
     }
     let waitNamed = false;
     if (!result.blocker) {
@@ -1577,6 +1479,9 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
     for (const agent of conflictWaitsOnPushesOnly ? ["cyclone"] as const : ["cyclone", "vortex"] as const) {
       if (agents.busy[agent]) busy.push({ prNumber: attention.prNumber, headSha: attention.headSha, agent, blocker: attention.blocker });
     }
+    if (!agents.busy.cyclone && focus && cycloneExpectedAtHead(stack, focus, nowMs)) {
+      busy.unshift({ prNumber: attention.prNumber, headSha: attention.headSha, agent: "cyclone", blocker: attention.blocker });
+    }
   }
   const landing = stack.unit?.landingBlockReason?.trim();
   const landLayer = stack.unit?.landPrNumber != null && !stack.archivedAt
@@ -1604,7 +1509,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
   let shownReason: StackBlockerReason | null = attention ? attentionReason : null;
   let shownLayer = attention ? attentionLayer : undefined;
   if (!attention) {
-    const next = found.find((item) => !layerBusy(item.layer));
+    const next = found.find((item) => !layerBusy(stack, item.layer, nowMs));
     if (next) {
       attention = next.issue;
       shownReason = next.reason;
@@ -1619,9 +1524,90 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
     }
   }
   const ciFailure = attention ? ciFailureShown(stack, shownLayer, shownReason, attention.blocker) : null;
-  return { attention, held, issues: shownIssues, currentCandidate, bounce, busy, agents, repair, landGatePending,
+  const reason: StackBlockerReason | null = attention ? shownReason : held ? classified?.reason ?? null : null;
+  const cycloneDue = !!focus && !stack.archivedAt && cycloneDueAtHead(stack, focus);
+  return { attention, held, reason, issues: shownIssues, currentCandidate, bounce, busy, agents, repair, landGatePending, cycloneDue,
     queueWait: queued, ciFailure, ciPendingReminder: !!attention && shownReason === "auto_land_ci_pending",
     queueStalledReported: !!attention && shownReason === "queue_stalled" };
+}
+
+export type StackBlockersResult = ReturnType<typeof stackBlockers>;
+
+const ATTENTION_AGES_MS: readonly number[] = [...new Set([
+  AUTO_RESOLVE_ENQUEUE_GRACE_MS,
+  AUTO_LAND_CI_UNREADABLE_ATTENTION_MS,
+  MERGE_QUEUE_CI_OBSERVATION_FRESH_MS,
+  STACK_AGENT_QUEUED_STALE_MS,
+  CYCLONE_NOT_RUN_ATTENTION_MS,
+  AUTO_LAND_VORTEX_WAIT_ATTENTION_MS,
+  AUTO_LAND_CI_PENDING_ATTENTION_MS,
+  AUTO_LAND_WAIT_ATTENTION_MS,
+  AUTO_LAND_NOT_DECIDING_ATTENTION_MS,
+  CYCLONE_EXPECTED_HOLD_MS,
+  MERGE_QUEUE_STALL_ATTENTION_MS,
+  CI_FAILURE_SEEN_REMINDER_MS,
+  STACK_AGENT_PATCHING_STALE_MS,
+  MERGE_QUEUE_CEILING_MS,
+])];
+
+export function stackBlockerClockStarts(stack: StackDto, entries: readonly MergeQueueEntryDto[] = [],
+  cursor: Pick<StackWatchCursor, "ciFailureSeen" | "ciPendingSeenAt" | "queueStalledSeenAt"> = {}): number[] {
+  const starts = new Set<number>();
+  const add = (value: string | null | undefined) => {
+    const ms = Date.parse(value ?? "");
+    if (Number.isFinite(ms)) starts.add(ms);
+  };
+  add(stack.autoLandWait?.since);
+  add(stack.autoLandDecidedAt);
+  add(decodeCiFailureSeen(cursor.ciFailureSeen)?.seenAt);
+  add(cursor.ciPendingSeenAt);
+  add(cursor.queueStalledSeenAt);
+  const land = stack.unit?.landPr;
+  for (const layer of land ? [...stack.layers, land] : stack.layers) {
+    add(layer.vortexReview?.settled_at);
+    add(layer.vortexReview?.started_at);
+    add(layer.cycloneConflictPendingSince);
+    add(layer.cycloneCiPendingSince);
+    for (const run of layer.agentRuns ?? []) add(run.startedAt);
+  }
+  const id = stack.id.trim().toLowerCase();
+  for (const entry of entries) {
+    if (entry.stackId.trim().toLowerCase() !== id) continue;
+    add(entry.enqueuedAt);
+    add(entry.claimedAt);
+    add(entry.repoQueue?.progressAt);
+    add(entry.aheadInRepo?.claimedAt);
+    add((entry.batch?.ci ?? entry.ci)?.observedAt);
+  }
+  return [...starts];
+}
+
+export function stackBlockerClockEdges(stack: StackDto, entries: readonly MergeQueueEntryDto[] = [],
+  cursor: Pick<StackWatchCursor, "ciFailureSeen" | "ciPendingSeenAt" | "queueStalledSeenAt"> = {},
+  afterMs: number = Date.now()): number[] {
+  const edges = new Set<number>();
+  for (const start of stackBlockerClockStarts(stack, entries, cursor)) {
+    for (const age of ATTENTION_AGES_MS) {
+      if (start + age > afterMs) edges.add(start + age);
+    }
+  }
+  return [...edges].sort((a, b) => a - b);
+}
+
+export function armedAutoLandWaitOnLayer(
+  stack: StackDto,
+): { reason: string; since: string; prNumber: number; deciderBehindApproval: boolean } | null {
+  const layer = autoLandWaitLayer(stack);
+  const wait = armedAutoLandWait(stack);
+  if (!layer || !wait) return null;
+  return { reason: wait.reason, since: wait.since, prNumber: layer.prNumber,
+    deciderBehindApproval: wait.reason === "vortex_not_green" && deciderBehindApproval(stack, layer) };
+}
+
+function deciderBehindApproval(stack: StackDto, layer: StackLayerDto): boolean {
+  const approvedMs = vortexApprovedAtHeadMs(layer);
+  const decidedMs = Date.parse(stack.autoLandDecidedAt ?? "");
+  return approvedMs != null && Number.isFinite(decidedMs) && decidedMs < approvedMs;
 }
 
 function mergeabilitySettleIssue(

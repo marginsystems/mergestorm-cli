@@ -214,6 +214,18 @@ export {
 } from "../stack-blockers.js";
 
 export {
+  evaluateStackRead,
+  serverStackVerdict,
+  stackQueueEntries,
+  stackReadView,
+  stackVerdict,
+  stackVerdictCursorQuery,
+  type StackReadEvaluation,
+  type StackReadStatus,
+  type StackReadView,
+} from "../stack-verdict.js";
+
+export {
   STACK_WATCH_NOT_DONE_SENTENCE,
   STACK_WATCH_NOTIFY_PATTERN,
   stackWatchBackgroundCommand,

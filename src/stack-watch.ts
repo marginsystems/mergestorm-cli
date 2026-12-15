@@ -1,9 +1,6 @@
 import {
-  ciFailureSeenAfterRead,
   currentLayer,
-  encodeCiFailureSeen,
   layerAgents,
-  stackBlockers,
   type StackAgentBusy,
   type StackBlocker,
   type StackBusyAgent,
@@ -30,6 +27,7 @@ import {
   transientRetryWaitMs,
 } from "./commands/review-client.js";
 import { type MergeQueueEntryDto, type StackDto } from "./stack-dto.js";
+import { stackReadView, stackVerdictCursorQuery } from "./stack-verdict.js";
 
 export const STACK_WATCH_SCHEMA = "mergestorm.stack_watch/v1" as const;
 export const STACK_WATCH_DEFAULT_TIMEOUT_MS = 45_000;
@@ -203,7 +201,7 @@ export async function pollStackWatch(
   };
 
   const enrich = async (finalSnapshot: boolean): Promise<StackDto> => {
-    const snapshot = await request(`/api/v1/stacks/enrich?stackId=${encodeURIComponent(id)}`, finalSnapshot) as { stacks?: StackDto[] } | null;
+    const snapshot = await request(`/api/v1/stacks/enrich?stackId=${encodeURIComponent(id)}${stackVerdictCursorQuery(cursor)}`, finalSnapshot) as { stacks?: StackDto[] } | null;
     const stack = snapshot && Array.isArray(snapshot.stacks)
       ? snapshot.stacks.find((candidate) => candidate.id.trim().toLowerCase() === id)
       : undefined;
@@ -231,31 +229,16 @@ export async function pollStackWatch(
     };
   };
   const evaluate = (stack: StackDto, entries: MergeQueueEntryDto[]) => {
-    const readAt = now();
-    if (cursor.ciFailureSeen) {
-      const kept = ciFailureSeenAfterRead(stack, cursor.ciFailureSeen, readAt);
-      if (kept !== cursor.ciFailureSeen) cursor = Object.freeze({ ...cursor, ciFailureSeen: kept });
-    }
-    const { attention, held: named, issues, currentCandidate, bounce, busy, agents, repair, landGatePending, queueWait, ciFailure,
-      ciPendingReminder, queueStalledReported } =
-      stackBlockers(stack, entries, cursor, readAt);
+    const read = stackReadView(stack, entries, cursor, now());
+    const { issues, currentCandidate, busy, agents, repair, landGatePending, queueWait } = read;
     readSnapshot = true;
-    if (bounce) cursor = Object.freeze({ ...cursor, bounceId: bounce.id,
-      ...(bounce.finishedAt !== undefined ? { afterFinishedAt: bounce.finishedAt } : {}) });
-    if (ciFailure) cursor = Object.freeze({ ...cursor,
-      ciFailureSeen: encodeCiFailureSeen({ ...ciFailure, seenAt: new Date(readAt).toISOString() }) });
-    if (ciPendingReminder) cursor = Object.freeze({ ...cursor, ciPendingSeenAt: new Date(readAt).toISOString() });
-    if (queueStalledReported) cursor = Object.freeze({ ...cursor, queueStalledSeenAt: new Date(readAt).toISOString() });
-    const held = busy[0];
-    const shown = attention ?? named;
-    const waitingNamed = attention ? null : named;
+    if (read.cursor !== cursor) cursor = Object.freeze(read.cursor);
     lastEnvelope = { ...lastEnvelope, cursor, issues, currentCandidate, assessment: "available", busy, agents, repair, landGatePending, queueWait,
-      actAfter: waitingNamed?.actAfter ?? null, waitingOn: waitingNamed?.waitingOn ?? [],
-      blocker: shown?.blocker ?? null, bounceKind: shown?.bounceKind ?? null,
-      prNumber: shown?.prNumber ?? held?.prNumber ?? currentCandidate?.prNumber ?? null,
-      headSha: shown ? shown.headSha : held ? held.headSha : currentCandidate?.headSha ?? null,
-      status: attention ? "attention" : busy.length || landGatePending || entries.some((entry) => ["queued", "running", "waiting"].includes(entry.state))
-        ? "in_progress" : "waiting" };
+      actAfter: read.actAfter, waitingOn: read.waitingOn,
+      blocker: read.blocker, bounceKind: read.bounceKind,
+      prNumber: read.prNumber,
+      headSha: read.headSha,
+      status: read.status };
   };
 
   let stack = await enrich(timeoutMs === 0);

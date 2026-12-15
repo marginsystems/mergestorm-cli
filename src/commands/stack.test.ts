@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { StackWatchError, StackWatchTimeoutError, type StackWatchEnvelope } from "../stack-watch.js";
 import { STACK_WATCH_NOT_DONE_SENTENCE, stackWatchBackgroundCommand, stackWatchObligation } from "../stack-watch-obligation.js";
 import { encodeCiFailureSeen } from "../stack-blockers.js";
+import { stackVerdict } from "../stack-verdict.js";
 
 const SAMPLE_META: StackMeta = {
   version: 2,
@@ -1766,6 +1767,39 @@ test("stack status names a merge conflict held while Cyclone pushes, to act on a
   const text = strip(human.stdout.join("\n"));
   assert.match(text, new RegExp(`Held: #${stack.layers[0]!.prNumber} Merge conflicts vs main\\. Plan the fix; act once Cyclone is idle and the watch returns attention\\.`));
   assert.ok(text.indexOf("Held:") < text.indexOf("Repair #"));
+});
+
+test("stack status shows the server verdict's blocker when the stack carries one and the local rule's when it does not", async () => {
+  const local = structuredClone(REGISTERED[0]!);
+  const head = "abc1234567890";
+  Object.assign(local.layers[0]!, { headSha: head, ciStatus: "failure" });
+  const pr = local.layers[0]!.prNumber;
+  const deps = (stack: StackDto) => ({
+    loadConfig: async () => ({ apiKey: "test", apiBase: "https://api.example.test" }),
+    getEnrichedStack: async () => stack,
+    listMergeQueueEntries: async () => [],
+  });
+  const today = JSON.parse((await captureStackOutput(() => cmdStackStatus([local.id, "--json"], deps(local)))).stdout[0]!);
+  assert.equal(today.attention.blocker, "CI failed");
+  assert.equal(today.held, null);
+  assert.equal(today.repair.kind, "ci_failure");
+
+  const verdict = {
+    ...stackVerdict(local, [], {}, Date.now()),
+    state: "progressing" as const, reason: "cyclone_patching", blocker: "Merge conflicts vs main", bounceKind: null,
+    prNumber: pr, headSha: head, actAfter: "agents_idle" as const, repair: null,
+    detail: { issues: [], currentCandidate: { prNumber: pr, headSha: head }, busy: [], waitingOn: ["cyclone" as const],
+      agents: null, landGatePending: null, queueWait: null },
+  };
+  const served = { ...local, verdict };
+  const json = JSON.parse((await captureStackOutput(() => cmdStackStatus([local.id, "--json"], deps(served)))).stdout[0]!);
+  assert.equal(json.attention, null);
+  assert.deepEqual(json.held, { prNumber: pr, headSha: head, blocker: "Merge conflicts vs main", bounceKind: null,
+    actAfter: "agents_idle", waitingOn: ["cyclone"] });
+  assert.equal(json.repair, null);
+  const human = strip((await captureStackOutput(() => cmdStackStatus([local.id], deps(served)))).stdout.join("\n"));
+  assert.match(human, new RegExp(`Held: #${pr} Merge conflicts vs main\\.`));
+  assert.doesNotMatch(human, /CI failed/);
 });
 
 test("stack status --json reports missing stacks as one document and preserves failure status", async () => {
