@@ -89,7 +89,7 @@ import {
   StackWatchTimeoutError,
   type StackWatchEnvelope,
 } from "../stack-watch.js";
-import { runStackWatch, stackWatchClosingSentence, stackWatchFailedLine, type StackWatchLoopResult, type StackWatchUntil } from "../stack-watch-loop.js";
+import { runStackWatch, STACK_WATCH_EXIT, stackWatchClosingSentence, stackWatchFailedLine, type StackWatchLoopResult, type StackWatchUntil } from "../stack-watch-loop.js";
 import { isMgParkBranch, planSubmitLayerBases } from "../submit-pr-base.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
@@ -1820,6 +1820,14 @@ async function startStackWatch(
   return { stackId, result };
 }
 
+const STACK_WATCH_DRAINED = "watch loop drained before a result";
+const STACK_WATCH_VALUE_FLAGS = new Set(["--until", "--ignore", "--max", "--head", "--bounce-id", "--after-finished-at",
+  "--ci-failure-seen", "--ci-pending-seen", "--queue-stalled-seen"]);
+
+function stackWatchArgsStackId(args: string[]): string {
+  return args.find((arg, i) => UUID_RE.test(arg.trim()) && !STACK_WATCH_VALUE_FLAGS.has(args[i - 1]))?.trim() ?? "none";
+}
+
 export async function cmdStackWatch(
   args: string[],
   deps: {
@@ -1830,15 +1838,21 @@ export async function cmdStackWatch(
     writeNote?: (line: string) => void;
   } = {},
 ): Promise<void> {
+  const json = args.includes("--json");
+  const marker = deps.writeMarker ?? (json ? console.error : console.log);
+  const drained = () => {
+    const stackId = stackWatchArgsStackId(args);
+    if (!json) (deps.writeNote ?? console.error)(`Stopped watching stack ${stackId}: the ${STACK_WATCH_DRAINED}; it is not landed.`);
+    marker(stackWatchFailedLine(stackId, STACK_WATCH_DRAINED));
+    if (json) console.log(JSON.stringify({ stackId, outcome: "failed" }));
+    process.exitCode = STACK_WATCH_EXIT.attention;
+  };
+  process.once("beforeExit", drained);
   let started: { stackId: string; result: StackWatchLoopResult };
   try {
     started = await startStackWatch(args, deps);
   } catch (err) {
-    const valueFlags = new Set(["--until", "--ignore", "--max", "--head", "--bounce-id", "--after-finished-at", "--ci-failure-seen",
-      "--ci-pending-seen", "--queue-stalled-seen"]);
-    const json = args.includes("--json");
-    const marker = deps.writeMarker ?? (json ? console.error : console.log);
-    const stackId = args.find((arg, i) => UUID_RE.test(arg.trim()) && !valueFlags.has(args[i - 1]))?.trim() ?? "none";
+    const stackId = stackWatchArgsStackId(args);
     const message = err instanceof Error ? err.message : String(err);
     if (!json) (deps.writeNote ?? console.error)(message);
     marker(stackWatchFailedLine(stackId, message));
@@ -1853,6 +1867,8 @@ export async function cmdStackWatch(
         alreadyPrinted: true,
       })
       : new CommandError(message, 1, undefined, { alreadyPrinted: true });
+  } finally {
+    process.off("beforeExit", drained);
   }
   const { stackId, result } = started;
   if (result.outcome === "landed") return;

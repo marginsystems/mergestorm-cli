@@ -2244,6 +2244,60 @@ test("stack watch prints MS-WATCH ATTENTION failed when it cannot start, so a lo
   assert.deepEqual(crashed, [`MS-WATCH ATTENTION failed stack=${stackId} error="boom"`]);
 });
 
+async function runDrainingWatch(args: string[]) {
+  const script = `
+    const { cmdStackWatch } = await import(${JSON.stringify(new URL("./stack.ts", import.meta.url).pathname)});
+    const { runStackWatch } = await import(${JSON.stringify(new URL("../stack-watch-loop.ts", import.meta.url).pathname)});
+    cmdStackWatch(${JSON.stringify(args)}, {
+      loadConfig: async () => ({}),
+      runStackWatch: (cfg, id, opts) => runStackWatch(cfg, id, { ...opts, poll: () => new Promise(() => {}) }),
+    }).catch((err) => { process.exitCode = err.exitCode ?? 1; });
+  `;
+  const child = spawn(process.execPath, ["--import", "tsx/esm", "--input-type=module", "-e", script], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+  });
+  let stdout = "", stderr = "";
+  child.stdout.on("data", chunk => { stdout += chunk; });
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const status = await new Promise<number | null>((resolve, reject) => { child.on("close", resolve); child.on("error", reject); });
+  return { status, stdout, stderr };
+}
+
+test("stack watch whose poll never settles and holds no handle exits 3 with MS-WATCH ATTENTION failed instead of a silent exit 0 (#8698)", async () => {
+  const stackId = "86dfb7ca-9e21-4b07-890f-c91c74570924";
+  const failedLine = `MS-WATCH ATTENTION failed stack=${stackId} error="watch loop drained before a result"`;
+  const text = await runDrainingWatch([stackId]);
+  assert.equal(text.status, 3, text.stderr);
+  assert.equal(text.stdout, `${failedLine}\n`);
+  assert.match(text.stderr, new RegExp(`Stopped watching stack ${stackId}: the watch loop drained before a result; it is not landed\\.`));
+  const json = await runDrainingWatch([stackId, "--json"]);
+  assert.equal(json.status, 3, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), { stackId, outcome: "failed" });
+  assert.match(json.stderr, new RegExp(`^${failedLine.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+});
+
+test("stack watch removes its drain guard on every return path", async () => {
+  const stackId = "86dfb7ca-9e21-4b07-890f-c91c74570924";
+  const before = process.listenerCount("beforeExit");
+  await cmdStackWatch([stackId], {
+    loadConfig: async () => ({}),
+    runStackWatch: async () => ({ outcome: "landed", exitCode: 0, envelope: null }) as StackWatchLoopResult,
+  });
+  assert.equal(process.listenerCount("beforeExit"), before);
+  await assert.rejects(() => cmdStackWatch([stackId], {
+    loadConfig: async () => ({}),
+    runStackWatch: async () => ({ outcome: "attention", exitCode: 3, envelope: null, closingPrinted: true }) as StackWatchLoopResult,
+  }));
+  assert.equal(process.listenerCount("beforeExit"), before);
+  await assert.rejects(() => cmdStackWatch([stackId], {
+    loadConfig: async () => ({}),
+    runStackWatch: async () => { throw new TypeError("boom"); },
+    writeMarker: () => {},
+    writeNote: () => {},
+  }), /boom/);
+  assert.equal(process.listenerCount("beforeExit"), before);
+});
+
 describe("stack-wait", { concurrency: false }, () => {
   const stackId = "11111111-1111-4111-8111-111111111111";
   const envelope: StackWatchEnvelope = {

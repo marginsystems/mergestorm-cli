@@ -287,6 +287,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.82": [
     "Watch shows the server's stack verdict",
   ],
+  "0.3.83": [
+    "Watch never exits without a line",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],
