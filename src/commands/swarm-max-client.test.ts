@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, afterEach, before, test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { CommandError, REVIEW_EXIT } from "../errors.js";
+import { reviewRefusalMessage } from "./review-client.js";
 import { collectSwarmMaxInput, submitSwarmMaxReview, type SwarmMaxInput } from "./swarm-max-client.js";
 
 const cfg = { apiKey: "msk_test", apiBase: "https://api.example.test" };
@@ -13,6 +14,7 @@ const originalFetch = globalThis.fetch;
 let root = "";
 let repo = "";
 let input: SwarmMaxInput;
+let settingsReads = 0;
 
 before(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "mg-swarm-max-"));
@@ -35,12 +37,15 @@ before(async () => {
 after(() => rm(root, { recursive: true, force: true }));
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  settingsReads = 0;
 });
 
 type Reply = { status: number; body: unknown };
 type Sent = { route: string; method: string; json?: Record<string, unknown>; upload?: Buffer; contentType?: string };
 
-function api(answer: (sent: Sent, calls: Sent[]) => Reply | Error): Sent[] {
+const ALLOWED: Reply = { status: 200, body: { vortex_swarm_allowed: true } };
+
+function api(answer: (sent: Sent, calls: Sent[]) => Reply | Error, settings: Reply | Error = ALLOWED): Sent[] {
   const calls: Sent[] = [];
   globalThis.fetch = async (url, init) => {
     const route = String(url).slice(cfg.apiBase.length);
@@ -51,8 +56,10 @@ function api(answer: (sent: Sent, calls: Sent[]) => Reply | Error): Sent[] {
       ...(typeof init?.body === "string" ? { json: JSON.parse(init.body) } : {}),
       ...(init?.body instanceof Uint8Array ? { upload: Buffer.from(init.body) } : {}),
     };
-    calls.push(sent);
-    const reply = answer(sent, calls);
+    const isSettings = route === "/api/v1/settings";
+    if (isSettings) settingsReads += 1;
+    else calls.push(sent);
+    const reply = isSettings ? settings : answer(sent, calls);
     if (reply instanceof Error) throw reply;
     return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { "Content-Type": "application/json" } });
   };
@@ -81,6 +88,25 @@ test("uploads the committed repository and submits it without a diff or files", 
     thread: "local/feature", branch: "feature", base_label: "main", head_label: "HEAD",
     checkout_id: "checkout-1", swarm_max: true, idempotency_key: keyOf(calls[0]!), context: "why",
   });
+});
+
+test("an account without Swarm Max is refused before anything is packed or uploaded", async () => {
+  const progress: string[] = [];
+  const calls = api(() => NONE, { status: 200, body: { vortex_swarm_allowed: false } });
+  const submitted = await submitSwarmMaxReview(cfg, input, { onProgress: (line) => progress.push(line) });
+  assert.equal(submitted.status, 402);
+  assert.match(reviewRefusalMessage(submitted) ?? "", /^Swarm Max needs a paid plan or pack credits\..*Nothing was uploaded\.$/);
+  assert.equal(calls.length, 1);
+  assert.ok(isLookup(calls[0]!));
+  assert.deepEqual(progress, []);
+});
+
+test("the review endpoint still decides when the settings cannot be read or do not say", async () => {
+  for (const settings of [{ status: 503, body: {} }, { status: 200, body: {} }, new TypeError("fetch failed")]) {
+    const calls = api((sent) => (isLookup(sent) ? NONE : isUpload(sent) ? UPLOADED : QUEUED), settings);
+    assert.equal((await submitSwarmMaxReview(cfg, input)).status, 202);
+    assert.equal(calls.length, 3);
+  }
 });
 
 test("the key follows the change, the commit and the context, and is the same when nothing changed", async () => {
@@ -112,6 +138,7 @@ test("a review with the same key is read in full and followed without an upload"
     assert.deepEqual(submitted.row, { job_id: "job-0", status, findings });
     assert.deepEqual(calls.map((call) => `${call.method} ${call.route.split("?")[0]}`), ["GET /api/v1/reviews", "GET /api/v1/reviews/job-0"]);
   }
+  assert.equal(settingsReads, 0);
 });
 
 test("nothing is uploaded when the earlier review cannot be looked up or read", async () => {

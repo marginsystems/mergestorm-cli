@@ -233,15 +233,14 @@ export async function cmdStatus(
         throw new DetachedError(parsed.jobId);
       }
       if (err instanceof ReviewPollTimeoutError) {
-        const message = `Timed out waiting for review ${parsed.jobId}`;
         if (json) {
           await printJson(err.lastRow, {
             jobId: parsed.jobId,
             status: err.lastRow.status ?? "in_progress",
-            error: "Timed out waiting for review.",
+            error: err.detail,
           });
         }
-        throw new CommandError(message, REVIEW_EXIT.timeout, "review_timeout");
+        throw new CommandError(err.message, REVIEW_EXIT.timeout, "review_timeout");
       }
       if (isCommandErrorCode(err, "rate_limited")) {
         if (json) {

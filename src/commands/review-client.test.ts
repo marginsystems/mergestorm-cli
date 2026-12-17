@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { reviewRefusalMessage, submitReview, type ReviewInput } from "./review-client.js";
+import { CommandError } from "../errors.js";
+import {
+  pollPrVortexReview,
+  pollReview,
+  PrReviewPollTimeoutError,
+  reviewRefusalMessage,
+  ReviewPollTimeoutError,
+  submitReview,
+  type ReviewInput,
+} from "./review-client.js";
 
 const cfg = { apiKey: "msk_test", apiBase: "http://127.0.0.1:9" };
 const input: ReviewInput = {
@@ -90,4 +99,89 @@ test("reviewRefusalMessage passes on the API's words only for refusals the gener
   );
   assert.equal(reviewRefusalMessage({ status: 402, row: { error: "Monthly limit reached" } }), null);
   assert.equal(reviewRefusalMessage({ status: 429, row: { error: "rate_limited" } }), null);
+});
+
+type PollAnswer = { status: number; body?: unknown } | Error;
+
+function mockPolls(answers: PollAnswer[]) {
+  let time = 0;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    const answer = answers[Math.min(calls, answers.length - 1)]!;
+    calls += 1;
+    time += 10;
+    if (answer instanceof Error) throw answer;
+    return Response.json(answer.body ?? {}, { status: answer.status });
+  };
+  const clock = {
+    timeoutMs: 120_000,
+    now: () => time,
+    random: () => 0,
+    sleep: async (ms: number) => {
+      time += ms;
+    },
+  };
+  return { clock, calls: () => calls };
+}
+
+const outages: [string, PollAnswer, RegExp][] = [
+  ["a 502", { status: 502 }, /The API last answered 502\.$/],
+  ["a dropped connection", new TypeError("fetch failed"), /The API could not be reached: fetch failed\.$/],
+];
+
+for (const [name, answer, lastError] of outages) {
+  test(`pollReview keeps waiting through ${name} and returns the finished review`, async () => {
+    const polls = mockPolls([...Array<PollAnswer>(10).fill(answer), { status: 200, body: { status: "completed" } }]);
+    assert.equal((await pollReview(cfg, "job-1", polls.clock)).status, "completed");
+    assert.equal(polls.calls(), 11);
+  });
+
+  test(`pollReview times out, and does not call the review failed, when ${name} lasts`, async () => {
+    const polls = mockPolls([{ status: 200, body: { status: "in_progress" } }, answer]);
+    await assert.rejects(pollReview(cfg, "job-1", polls.clock), (err: unknown) => {
+      assert.ok(err instanceof ReviewPollTimeoutError);
+      assert.equal(err.lastRow.status, "in_progress");
+      assert.match(err.detail, lastError);
+      return true;
+    });
+  });
+
+  test(`pollPrVortexReview keeps waiting through ${name}`, async () => {
+    const polls = mockPolls([...Array<PollAnswer>(10).fill(answer), { status: 200, body: { status: "completed", head_sha: "abc1234" } }]);
+    assert.equal((await pollPrVortexReview(cfg, "acme", "widgets", 12, polls.clock)).head_sha, "abc1234");
+    assert.equal(polls.calls(), 11);
+  });
+
+  test(`pollPrVortexReview times out naming the last error when ${name} lasts`, async () => {
+    const polls = mockPolls([answer]);
+    await assert.rejects(pollPrVortexReview(cfg, "acme", "widgets", 12, polls.clock), (err: unknown) => {
+      assert.ok(err instanceof PrReviewPollTimeoutError);
+      assert.equal(err.reviewSeen, true);
+      assert.match(err.message, lastError);
+      return true;
+    });
+  });
+}
+
+test("a good answer clears the last error from the timeout text", async () => {
+  const polls = mockPolls([{ status: 502 }, { status: 200, body: { status: "in_progress" } }]);
+  await assert.rejects(
+    pollReview(cfg, "job-1", polls.clock),
+    (err: unknown) => err instanceof ReviewPollTimeoutError && err.detail === "Timed out waiting for review.",
+  );
+});
+
+test("a rate limit still gets its own three retries after an outage", async () => {
+  const polls = mockPolls([...Array<PollAnswer>(5).fill({ status: 502 }), { status: 429 }]);
+  await assert.rejects(
+    pollReview(cfg, "job-1", polls.clock),
+    (err: unknown) => err instanceof CommandError && err.code === "rate_limited",
+  );
+  assert.equal(polls.calls(), 9);
+});
+
+test("a refused poll still fails at once", async () => {
+  const polls = mockPolls([{ status: 403 }]);
+  await assert.rejects(pollReview(cfg, "job-1", polls.clock), (err: unknown) => err instanceof CommandError);
+  assert.equal(polls.calls(), 1);
 });

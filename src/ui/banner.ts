@@ -296,6 +296,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.85": [
     "Review: --swarm-max reads the whole repo",
   ],
+  "0.3.86": [
+    "Review waits survive a short API outage",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

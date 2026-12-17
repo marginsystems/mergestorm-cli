@@ -501,12 +501,13 @@ export async function patchRepoSettings(
  */
 export async function getSettings(
   cfg?: Config,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<SettingsResponse | null> {
   const resolved = cfg ?? (await loadConfig());
   try {
     const { status, body } = await apiFetch(resolved, "/api/v1/settings", {
       timeoutMs: opts?.timeoutMs,
+      signal: opts?.signal,
     });
     if (status !== 200) return null;
     return body as SettingsResponse;

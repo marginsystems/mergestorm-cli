@@ -430,12 +430,12 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
         throw new DetachedError(jobId);
       }
       if (err instanceof ReviewPollTimeoutError) {
-        const message = withReviewJobRecovery("Timed out waiting for review.", jobId);
+        const message = withReviewJobRecovery(err.detail, jobId);
         if (json) {
           printJson(err.lastRow, {
             jobId,
             status: err.lastRow.status ?? "in_progress",
-            error: "Timed out waiting for review.",
+            error: err.detail,
           });
         }
         throw new CommandError(message, REVIEW_EXIT.timeout, "review_timeout");

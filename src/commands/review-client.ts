@@ -386,15 +386,31 @@ export function isTransientReviewPollError(err: unknown): boolean {
   );
 }
 
+function isPollOutageStatus(status: number): boolean {
+  return status !== 429 && isTransientReviewPollStatus(status);
+}
+
+function isPollOutageError(err: unknown): err is Error {
+  return isTransientReviewPollError(err) && !isCommandErrorCode(err, "api_timeout");
+}
+
+function withLastPollError(message: string, lastError: string | null): string {
+  return lastError ? `${message}. ${lastError}.` : message;
+}
+
 export class ReviewPollTimeoutError extends Error {
   readonly jobId: string;
   readonly lastRow: ReviewJobRow;
+  readonly lastError: string | null;
+  readonly detail: string;
 
-  constructor(jobId: string, lastRow: ReviewJobRow) {
-    super(`Timed out waiting for review ${jobId}`);
+  constructor(jobId: string, lastRow: ReviewJobRow, lastError: string | null = null) {
+    super(withLastPollError(`Timed out waiting for review ${jobId}`, lastError));
     this.name = "ReviewPollTimeoutError";
     this.jobId = jobId;
     this.lastRow = lastRow;
+    this.lastError = lastError;
+    this.detail = withLastPollError("Timed out waiting for review", lastError) + (lastError ? "" : ".");
   }
 }
 
@@ -422,6 +438,7 @@ export class PrReviewPollTimeoutError extends Error {
   readonly prNumber: number;
   readonly lastEnvelope: PrVortexReview | null;
   readonly reviewSeen: boolean;
+  readonly lastError: string | null;
 
   constructor(
     owner: string,
@@ -430,9 +447,10 @@ export class PrReviewPollTimeoutError extends Error {
     lastEnvelope: PrVortexReview | null,
     target: PrReviewWaitTarget = {},
     reviewSeen = lastEnvelope !== null,
+    lastError: string | null = null,
   ) {
     super(
-      `Timed out waiting for PR review ${owner}/${repo}#${prNumber}` +
+      withLastPollError(`Timed out waiting for PR review ${owner}/${repo}#${prNumber}`, lastError) +
         (reviewSeen ? "" : `. ${noPrReviewYetMessage(owner, repo, prNumber, target)}`),
     );
     this.name = "PrReviewPollTimeoutError";
@@ -441,6 +459,7 @@ export class PrReviewPollTimeoutError extends Error {
     this.prNumber = prNumber;
     this.lastEnvelope = lastEnvelope;
     this.reviewSeen = reviewSeen;
+    this.lastError = lastError;
   }
 }
 
@@ -496,6 +515,8 @@ export async function pollPrVortexReview(
   // replaced by the pass of an in-progress envelope seen along the way.
   applyPrReviewQuery(query, opts);
   let transientFailures = 0;
+  let boundedFailures = 0;
+  let lastError: string | null = null;
   let lastEnvelope: PrVortexReview | null = null;
   let apiTimeoutSeen = false;
 
@@ -521,10 +542,13 @@ export async function pollPrVortexReview(
         ...(opts.chatId ? { headers: { "x-mergestorm-chat-id": opts.chatId } } : {}),
       });
     } catch (err) {
+      const outage = isPollOutageError(err);
       if (
-        isTransientReviewPollError(err) &&
-        transientFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES
+        outage ||
+        (isTransientReviewPollError(err) && boundedFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES)
       ) {
+        if (outage) lastError = `The API could not be reached: ${err.message}`;
+        else boundedFailures += 1;
         transientFailures += 1;
         opts.onTick?.("retry");
         await sleepBeforeRetry();
@@ -535,27 +559,24 @@ export async function pollPrVortexReview(
         apiTimeoutSeen = true;
         break;
       }
-      if (isTransientReviewPollError(err)) {
-        const detail = err instanceof Error ? err.message : String(err);
-        throw new CommandError(
-          `Poll failed: ${detail}`,
-          REVIEW_EXIT.failed,
-          "review_failed",
-        );
-      }
       throw err;
     }
 
     if (poll.status === 404) {
       transientFailures = 0;
+      boundedFailures = 0;
+      lastError = null;
       opts.onTick?.("progress");
       continue;
     }
     if (poll.status !== 200) {
+      const outage = isPollOutageStatus(poll.status);
       if (
-        isTransientReviewPollStatus(poll.status) &&
-        transientFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES
+        outage ||
+        (poll.status === 429 && boundedFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES)
       ) {
+        if (outage) lastError = `The API last answered ${poll.status}`;
+        else boundedFailures += 1;
         transientFailures += 1;
         opts.onTick?.("retry");
         await sleepBeforeRetry(poll.retryAfterSeconds);
@@ -577,6 +598,8 @@ export async function pollPrVortexReview(
     }
 
     transientFailures = 0;
+    boundedFailures = 0;
+    lastError = null;
     if (!poll.body || typeof poll.body !== "object") {
       throw new CommandError(
         "Poll failed: invalid PR review response",
@@ -612,7 +635,8 @@ export async function pollPrVortexReview(
     prNumber,
     lastEnvelope,
     opts,
-    lastEnvelope !== null || apiTimeoutSeen,
+    lastEnvelope !== null || apiTimeoutSeen || lastError !== null,
+    lastError,
   );
 }
 
@@ -628,6 +652,8 @@ export async function pollReview(
   const startedAt = now();
   const deadline = startedAt + timeoutMs;
   let transientFailures = 0;
+  let boundedFailures = 0;
+  let lastError: string | null = null;
   let lastRow: ReviewJobRow = { job_id: jobId, status: "queued" };
 
   const sleepBeforeRetry = async (retryAfterSeconds?: number) => {
@@ -650,10 +676,13 @@ export async function pollReview(
         timeoutMs: Math.max(1, Math.min(30_000, deadline - now())),
       });
     } catch (err) {
+      const outage = isPollOutageError(err);
       if (
-        isTransientReviewPollError(err) &&
-        transientFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES
+        outage ||
+        (isTransientReviewPollError(err) && boundedFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES)
       ) {
+        if (outage) lastError = `The API could not be reached: ${err.message}`;
+        else boundedFailures += 1;
         transientFailures += 1;
         opts.onTick?.("retry");
         await sleepBeforeRetry();
@@ -663,22 +692,17 @@ export async function pollReview(
         if (opts.propagateTimeout) throw err;
         break;
       }
-      if (isTransientReviewPollError(err)) {
-        const detail = err instanceof Error ? err.message : String(err);
-        throw new CommandError(
-          `Poll failed: ${detail}`,
-          REVIEW_EXIT.failed,
-          "review_failed",
-        );
-      }
       throw err;
     }
 
     if (poll.status !== 200) {
+      const outage = isPollOutageStatus(poll.status);
       if (
-        isTransientReviewPollStatus(poll.status) &&
-        transientFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES
+        outage ||
+        (poll.status === 429 && boundedFailures < REVIEW_POLL_MAX_TRANSIENT_RETRIES)
       ) {
+        if (outage) lastError = `The API last answered ${poll.status}`;
+        else boundedFailures += 1;
         transientFailures += 1;
         opts.onTick?.("retry");
         await sleepBeforeRetry(poll.retryAfterSeconds);
@@ -698,6 +722,8 @@ export async function pollReview(
     }
 
     transientFailures = 0;
+    boundedFailures = 0;
+    lastError = null;
     lastRow =
       poll.body && typeof poll.body === "object"
         ? { ...(poll.body as ReviewJobRow), job_id: jobId }
@@ -714,5 +740,5 @@ export async function pollReview(
     return lastRow;
   }
 
-  throw new ReviewPollTimeoutError(jobId, lastRow);
+  throw new ReviewPollTimeoutError(jobId, lastRow, lastError);
 }

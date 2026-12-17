@@ -215,6 +215,19 @@ test("cmdStatus --json --wait timeout keeps job_id and exits 5", async () => {
   assert.match(envelope.error, /Timed out/);
 });
 
+test("cmdStatus --json --wait exits 5 and never says failed while the API answers 502", async () => {
+  withApiKey();
+  mockStatusFetch([{ status: 502, body: { error: "bad_gateway" } }]);
+  const captured = await captureStatusOutput(() =>
+    cmdStatus(["job_outage", "--json", "--wait", "--timeout", "0.05"], { pollIntervalMs: 1 }),
+  );
+  assert.ok(captured.error instanceof CommandError);
+  assert.equal(captured.error.exitCode, REVIEW_EXIT.timeout);
+  const envelope = JSON.parse(captured.stdout[0]!);
+  assert.equal(envelope.status, "queued");
+  assert.equal(envelope.error, "Timed out waiting for review. The API last answered 502.");
+});
+
 test("cmdStatus --json --wait maps a failed job to exit 4", async () => {
   withApiKey();
   mockStatusFetch([

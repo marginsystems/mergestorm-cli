@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { apiFetch, type ApiFetchResult } from "../api.js";
+import { apiFetch, getSettings, type ApiFetchResult } from "../api.js";
 import { buildCheckoutArchive, commitDiff } from "../checkout-archive.js";
 import type { Config } from "../config.js";
 import { CommandError, REVIEW_EXIT } from "../errors.js";
@@ -20,6 +20,10 @@ import {
 
 export const SWARM_MAX_POLL_TIMEOUT_MS = 30 * 60_000;
 const CHECKOUT_UPLOAD_TIMEOUT_MS = 6 * 60_000;
+const PLAN_REFUSAL = {
+  error: "vortex_swarm_plan_required",
+  message: "Swarm Max needs a paid plan or pack credits. If you have one, your plan could not be checked just now; try again shortly. Nothing was uploaded.",
+};
 const MAX_SUBMIT_RETRIES = 2;
 const MAX_SUBMIT_RETRY_WAIT_MS = 60_000;
 
@@ -162,6 +166,9 @@ export async function submitSwarmMaxReview(
     if (explicitKey || resubmits >= MAX_REPLAYED_JOB_RESUBMITS || !isResubmittedReplay(existing)) return existing;
     idempotencyKey = swarmMaxIdempotencyKey(input, opts, existing.row.job_id ?? null);
   }
+
+  const settings = await getSettings(cfg, { signal: opts.signal });
+  if (settings?.vortex_swarm_allowed === false) return answered({ status: 402, body: PLAN_REFUSAL }, false);
 
   const upload = await uploadCheckout(cfg, input, opts);
   if ("refused" in upload) return upload.refused;

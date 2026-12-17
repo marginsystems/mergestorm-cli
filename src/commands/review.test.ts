@@ -462,25 +462,23 @@ test("cmdReview retries a transient 503 poll and keeps looping", async () => {
   });
 });
 
-test("cmdReview surfaces status <job_id> after permanent 500 poll failure", async () => {
+test("cmdReview exits 5 and surfaces status <job_id> when polls answer 500 until the deadline", async () => {
   const f = await sharedReviewRepo();
   await runReviewInRepo(f, async () => {
     mockReviewFetch([
       { status: 202, body: { job_id: "job_loop_500", status: "queued" } },
       { status: 500, body: { error: "boom" } },
-      { status: 500, body: { error: "boom" } },
-      { status: 500, body: { error: "boom" } },
-      { status: 500, body: { error: "boom" } },
     ]);
     const clock = virtualPollClock();
     await assert.rejects(
-      () => cmdReview(["main"], { pollClock: clock.pollClock }),
+      () => cmdReview(["main", "--timeout", "12"], { pollClock: clock.pollClock }),
       (err: unknown) =>
         err instanceof CommandError &&
-        err.exitCode === 4 &&
+        err.exitCode === 5 &&
+        /The API last answered 500/.test(err.message) &&
         /mergestorm status job_loop_500/.test(err.message),
     );
-    assert.deepEqual(clock.sleeps, [125, 250, 500]);
+    assert.deepEqual(clock.sleeps, [125, 250, 500, 1000, 2000, 4000, 4125]);
   });
 });
 
@@ -502,7 +500,7 @@ test("cmdReview does not spin on 401 poll responses", async () => {
   });
 });
 
-test("cmdReview exits 4 when thrown poll transport failures exhaust retries (#1286)", async () => {
+test("cmdReview exits 5 when polls cannot reach the API before the deadline (#1286)", async () => {
   const f = await sharedReviewRepo();
   await runReviewInRepo(f, async () => {
     originalFetch = globalThis.fetch;
@@ -521,7 +519,8 @@ test("cmdReview exits 4 when thrown poll transport failures exhaust retries (#12
       () => cmdReview(["main", "--timeout", "5"], { pollIntervalMs: 1, pollClock: virtualPollClock().pollClock }),
       (err: unknown) =>
         err instanceof CommandError &&
-        err.exitCode === 4 &&
+        err.exitCode === 5 &&
+        /The API could not be reached: fetch failed/.test(err.message) &&
         /mergestorm status job_transport/.test(err.message),
     );
   });
@@ -972,12 +971,13 @@ test("cmdReview --swarm-max uploads, submits and prints swarm_max in the envelop
   await runReviewInRepo(f, async () => {
     const mock = mockReviewFetch([
       { status: 200, body: { items: [] } },
+      { status: 200, body: { vortex_swarm_allowed: true } },
       { status: 201, body: { checkout_id: "checkout-1" } },
       { status: 202, body: { job_id: "job_max", status: "queued" } },
     ]);
     const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json", "--no-wait"]));
     assert.equal(captured.error, null);
-    assert.equal(mock.calls(), 3);
+    assert.equal(mock.calls(), 4);
     const posted = mock.posts()[0] as Record<string, unknown>;
     assert.equal(posted.checkout_id, "checkout-1");
     assert.equal(posted.swarm_max, true);
@@ -1012,18 +1012,28 @@ test("cmdReview --swarm-max prints the findings of a review that already finishe
   });
 });
 
-test("cmdReview shows the API's message when the plan does not include Swarm Max", async () => {
+test("cmdReview shows why Swarm Max is refused, before the upload or by the review endpoint", async () => {
   const f = await sharedReviewRepo();
+  const none = { status: 200, body: { items: [] } };
+  const refusedFirst = [none, { status: 200, body: { vortex_swarm_allowed: false } }];
+  const refusedByReview = [
+    none,
+    { status: 200, body: { vortex_swarm_allowed: true } },
+    { status: 201, body: { checkout_id: "checkout-1" } },
+    { status: 402, body: { error: "vortex_swarm_plan_required", message: "Swarm mode is available on paid plans." } },
+  ];
   await runReviewInRepo(f, async () => {
-    mockReviewFetch([
-      { status: 200, body: { items: [] } },
-      { status: 201, body: { checkout_id: "checkout-1" } },
-      { status: 402, body: { error: "vortex_swarm_plan_required", message: "Swarm mode is available on paid plans." } },
-    ]);
-    const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json"]));
-    assert.ok(captured.error instanceof CommandError);
-    assert.equal(captured.error.exitCode, REVIEW_EXIT.quota);
-    assert.equal(JSON.parse(captured.stdout[0]!).error, "Swarm mode is available on paid plans.");
+    for (const [answers, shown] of [
+      [refusedFirst, /^Swarm Max needs a paid plan or pack credits\./],
+      [refusedByReview, /^Swarm mode is available on paid plans\.$/],
+    ] as const) {
+      const mock = mockReviewFetch([...answers]);
+      const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json"]));
+      assert.ok(captured.error instanceof CommandError);
+      assert.equal(captured.error.exitCode, REVIEW_EXIT.quota);
+      assert.match(JSON.parse(captured.stdout[0]!).error, shown);
+      assert.equal(mock.calls(), answers.length);
+    }
   });
 });
 
