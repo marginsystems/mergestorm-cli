@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.83`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.84`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.83                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.84                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.83: Watch never exits without a line               │
+│       ▀       New in v0.3.84: Swarm Max: settings --swarm-max on             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -99,6 +99,7 @@ mergestorm chain [slug]         Branch review-chain timeline (default: current b
 mergestorm whoami [--json]      Active account, key prefix, plan, API base, config path
 mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`)
 mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain)
+mergestorm settings --swarm-max on|off  Swarm plus a search of the rest of the repository for what the change breaks (charged by usage, more than Swarm)
 mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
 mergestorm skill install --claude|--cursor|--agents  Copy the Mergestorm skills into this repo
 mergestorm thread <slug>        Jobs in a review thread

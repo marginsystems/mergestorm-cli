@@ -35,6 +35,7 @@ const SETTINGS_BODY = {
   vortex_seam_specialist_enabled: true,
   vortex_governance_specialist_enabled: false,
   vortex_swarm_mode: "off" as const,
+  vortex_swarm_max_enabled: false,
   auto_land_default: false,
   auto_land_settle_seconds: 60,
   merge_queue_batch_enabled: false,
@@ -85,6 +86,8 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--vortex-findings", "success"], "patch", { vortex_findings_check: "success" }],
     [["--swarm", "on"], "patch", { vortex_swarm_mode: "on" }],
     [["--swarm=off"], "patch", { vortex_swarm_mode: "off" }],
+    [["--swarm-max", "on"], "patch", { vortex_swarm_max_enabled: true }],
+    [["--swarm-max=off"], "patch", { vortex_swarm_max_enabled: false }],
   ];
   for (const [args, part, expected] of rows) {
     const parsed = parseSettingsArgs(args);
@@ -202,6 +205,7 @@ test("formatSettingsLines prints Swarm mode once, and says when the plan does no
   const off = stripAnsi(formatSettingsLines(SETTINGS_BODY).join("\n"));
   assert.equal(off.match(/Swarm mode/g)?.length, 1);
   assert.match(off, /Swarm mode\s+off$/m);
+  assert.match(off, /Swarm Max\s+off$/m);
   const on = stripAnsi(formatSettingsLines({ ...SETTINGS_BODY, vortex_swarm_mode: "on", vortex_swarm_allowed: true }).join("\n"));
   assert.equal(on.match(/Swarm mode/g)?.length, 1);
   assert.match(on, /Swarm mode\s+on$/m);

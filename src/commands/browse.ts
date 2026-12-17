@@ -159,6 +159,7 @@ const STACKS_READY_WORDS = {
 } as const;
 
 export const SWARM_MODE_KEY = "vortex_swarm_mode";
+export const SWARM_MAX_KEY = "vortex_swarm_max_enabled";
 export const SWARM_NOT_ALLOWED_NOTE = "needs a paid plan, or pack credits that remain";
 
 export function configTogglePatch(key: string, value: boolean): SettingsPatch {
@@ -183,6 +184,7 @@ export function buildConfigRows(settings: SettingsResponse): TabsConfigRow[] {
             label: SETTINGS_LABELS[row.key],
             value: settings[row.key] === true,
             writable: true,
+            ...(row.key === SWARM_MAX_KEY && settings.vortex_swarm_allowed === false ? { note: SWARM_NOT_ALLOWED_NOTE } : {}),
           },
     ),
     ...(stacksReadyKnown

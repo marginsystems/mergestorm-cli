@@ -116,16 +116,27 @@ test("buildConfigRows shows Swarm mode as an on/off row after the Governance spe
   assert.equal(keys.includes("auto_land_settle_seconds"), false);
 });
 
-test("buildConfigRows says so on the Swarm row when the plan does not allow Swarm", () => {
+test("buildConfigRows shows Swarm Max as its own switch right after Swarm mode", () => {
+  const row = (settings: Record<string, unknown>) =>
+    buildConfigRows({ ...CONFIG_SETTINGS, ...settings } as SettingsResponse).find((entry) => entry.key === "vortex_swarm_max_enabled");
+  const keys = buildConfigRows(CONFIG_SETTINGS).map((entry) => entry.key);
+  assert.equal(keys.indexOf("vortex_swarm_max_enabled"), keys.indexOf("vortex_swarm_mode") + 1);
+  assert.deepEqual(row({}), { key: "vortex_swarm_max_enabled", label: "Swarm Max", value: false, writable: true });
+  assert.deepEqual(row({ vortex_swarm_mode: "on", vortex_swarm_max_enabled: true, vortex_swarm_allowed: true }), { key: "vortex_swarm_max_enabled", label: "Swarm Max", value: true, writable: true });
+  assert.equal(row({ vortex_swarm_allowed: false })?.note, SWARM_NOT_ALLOWED_NOTE);
+});
+
+test("buildConfigRows says so on the Swarm rows when the plan does not allow Swarm", () => {
   const refused = buildConfigRows({ ...CONFIG_SETTINGS, vortex_swarm_allowed: false });
   assert.deepEqual(refused.find((row) => row.key === "vortex_swarm_mode"), { key: "vortex_swarm_mode", label: "Swarm mode", value: false, writable: true, note: SWARM_NOT_ALLOWED_NOTE });
   assert.equal(SWARM_NOT_ALLOWED_NOTE, "needs a paid plan, or pack credits that remain");
-  assert.equal(refused.filter((row) => row.note !== undefined).length, 1);
+  assert.equal(refused.filter((row) => row.note !== undefined).length, 2);
 });
 
 test("configTogglePatch sends Swarm mode as on or off and every other row as its boolean", () => {
   assert.deepEqual(configTogglePatch("vortex_swarm_mode", true), { vortex_swarm_mode: "on" });
   assert.deepEqual(configTogglePatch("vortex_swarm_mode", false), { vortex_swarm_mode: "off" });
+  assert.deepEqual(configTogglePatch("vortex_swarm_max_enabled", true), { vortex_swarm_max_enabled: true });
   assert.deepEqual(configTogglePatch("auto_review_enabled", true), { auto_review_enabled: true });
   assert.deepEqual(configTogglePatch("auto_patch_enabled", false), { auto_patch_enabled: false });
 });
