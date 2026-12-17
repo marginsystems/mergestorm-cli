@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -80,6 +80,7 @@ test("parseReviewArgs reads --swarm on|off, runs the older normal and max as on,
     base: "main",
     head: undefined,
     swarm: "max",
+    swarmMax: false,
     retiredFleetFlags: false,
     format: "pretty",
     wait: true,
@@ -99,11 +100,28 @@ test("parseReviewArgs reads --swarm on|off, runs the older normal and max as on,
   assert.throws(() => parseReviewArgs(["--swarm", "--json"]), /--swarm requires a value/);
 });
 
+test("parseReviewArgs reads --swarm-max, waits 30 minutes for it and refuses a value or --swarm off", () => {
+  const parsed = parseReviewArgs(["main", "--swarm-max"]);
+  assert.equal(parsed.swarmMax, true);
+  assert.equal(parsed.base, "main");
+  assert.equal(parsed.timeoutMs, 30 * 60_000);
+  assert.equal(parseReviewArgs(["--swarm-max", "--timeout", "10"]).timeoutMs, 10_000);
+  assert.equal(parseReviewArgs(["--swarm-max", "--swarm", "on"]).swarmMax, true);
+  for (const args of [["--swarm-max", "on"], ["--swarm-max", "off"], ["--swarm-max=on"]]) {
+    assert.throws(() => parseReviewArgs(args), /--swarm-max takes no value/);
+  }
+  assert.throws(
+    () => parseReviewArgs(["--swarm-max", "--swarm", "off"]),
+    (err: unknown) => err instanceof CommandError && err.exitCode === REVIEW_EXIT.usage && /cannot be combined/.test(err.message),
+  );
+});
+
 test("parseReviewArgs still accepts the retired --router and --specialists flags and drops their values", () => {
   assert.deepEqual(parseReviewArgs(["--router", "max", "main", "--specialists", "security,frontend"]), {
     base: "main",
     head: undefined,
     swarm: undefined,
+    swarmMax: false,
     retiredFleetFlags: true,
     format: "pretty",
     wait: true,
@@ -122,6 +140,7 @@ test("parseReviewArgs reads machine output, wait, and timeout flags (#1286)", ()
       base: "main",
       head: "HEAD",
       swarm: undefined,
+      swarmMax: false,
       retiredFleetFlags: false,
       format: "json",
       wait: false,
@@ -157,6 +176,7 @@ test("parseReviewArgs reads context, thread, idempotency, and webhook flags", ()
       base: "main",
       head: undefined,
       swarm: undefined,
+      swarmMax: false,
       retiredFleetFlags: false,
       format: "pretty",
       wait: true,
@@ -947,6 +967,77 @@ test("cmdReview sends swarm, never router or specialists, and warns once about t
   });
 });
 
+test("cmdReview --swarm-max uploads, submits and prints swarm_max in the envelope", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    const mock = mockReviewFetch([
+      { status: 200, body: { items: [] } },
+      { status: 201, body: { checkout_id: "checkout-1" } },
+      { status: 202, body: { job_id: "job_max", status: "queued" } },
+    ]);
+    const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json", "--no-wait"]));
+    assert.equal(captured.error, null);
+    assert.equal(mock.calls(), 3);
+    const posted = mock.posts()[0] as Record<string, unknown>;
+    assert.equal(posted.checkout_id, "checkout-1");
+    assert.equal(posted.swarm_max, true);
+    assert.equal("diff" in posted || "files" in posted, false);
+    const envelope = JSON.parse(captured.stdout[0]!);
+    assert.equal(envelope.swarm_max, true);
+    assert.equal(envelope.swarm_mode, "max");
+    assert.match(captured.stderr.join("\n"), /Packing the repository[\s\S]*Uploading 1 file\(s\)/);
+  });
+});
+
+test("cmdReview --swarm-max prints the findings of a review that already finished, with and without waiting", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    for (const flags of [["--no-wait"], []]) {
+      const routes: string[] = [];
+      globalThis.fetch = async (url) => {
+        const asked = new URL(String(url));
+        routes.push(asked.pathname);
+        const key = asked.searchParams.get("idempotency_key");
+        const body = key
+          ? { items: [{ job_id: "job_done", status: "completed", idempotency_key: key }] }
+          : { job_id: "job_done", status: "completed", swarm_max: true, findings: { inline: [{ path: "a.ts", severity: "critical", body: "broken" }] } };
+        return new Response(JSON.stringify(body), { status: 200 });
+      };
+      const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json", ...flags]));
+      const envelope = JSON.parse(captured.stdout[0]!);
+      assert.equal(envelope.status, "completed");
+      assert.equal(envelope.findings.inline[0].body, "broken");
+      assert.ok(!routes.includes("/api/v1/reviews/checkouts"));
+    }
+  });
+});
+
+test("cmdReview shows the API's message when the plan does not include Swarm Max", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    mockReviewFetch([
+      { status: 200, body: { items: [] } },
+      { status: 201, body: { checkout_id: "checkout-1" } },
+      { status: 402, body: { error: "vortex_swarm_plan_required", message: "Swarm mode is available on paid plans." } },
+    ]);
+    const captured = await captureReviewOutput(() => cmdReview(["main", "--swarm-max", "--json"]));
+    assert.ok(captured.error instanceof CommandError);
+    assert.equal(captured.error.exitCode, REVIEW_EXIT.quota);
+    assert.equal(JSON.parse(captured.stdout[0]!).error, "Swarm mode is available on paid plans.");
+  });
+});
+
+test("cmdReview --swarm-max prints no_changes without a request when the branch matches the base", async () => {
+  const f = await sharedReviewRepo();
+  await runReviewInRepo(f, async () => {
+    const mock = mockReviewFetch([{ status: 500, body: {} }]);
+    const captured = await captureReviewOutput(() => cmdReview(["HEAD", "--swarm-max", "--json"]));
+    assert.equal(captured.error, null);
+    assert.equal(JSON.parse(captured.stdout[0]!).status, "no_changes");
+    assert.equal(mock.calls(), 0);
+  });
+});
+
 test("cmdReview sends no swarm field when --swarm is not passed", async () => {
   const f = await sharedReviewRepo();
   await runReviewInRepo(f, async () => {
@@ -1260,6 +1351,16 @@ test("cmdReview interactive attributes credits to this job despite concurrent ac
     assert.match(output, /2 credits used · 5 remaining/);
     assert.doesNotMatch(output, /5 credits used/);
   });
+});
+
+test("collectReviewInput refuses a base that looks like a git option and writes no file", async () => {
+  const f = await sharedReviewRepo();
+  const before = await readdir(f.repo);
+  await assert.rejects(
+    collectReviewInput("--output=written", "HEAD", f.repo),
+    (err: unknown) => err instanceof CommandError && err.exitCode === REVIEW_EXIT.usage && /Could not diff --output=written/.test(err.message),
+  );
+  assert.deepEqual(await readdir(f.repo), before);
 });
 
 test("collectReviewInput keeps symlink cwd pathspecs inside the canonical repository", async () => {

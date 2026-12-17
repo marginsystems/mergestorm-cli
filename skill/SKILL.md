@@ -63,6 +63,7 @@ Default: omit `swarm` (the account's saved swarm mode).
 
 - `swarm: "off"`: Swarm off (standard review). Use it for tiny diffs or docs-only changes.
 - `swarm: "max"`: Swarm on for deeper first-pass coverage. Use it only when the user asks for the strongest pass.
+- `swarm_max: true`: Swarm Max. Uploads the committed repository, runs Swarm, and searches all of it for what the change breaks. Use it only when the user asks for Swarm Max by name; it costs more than Swarm. Not with `diff` or `swarm: "off"`. Further findings have `listed: true`.
 - Swarm needs a paid plan, or pack credits that remain; without either the review runs as `off`.
 - `router` and `specialists` are deprecated and ignored; use `swarm` instead.
 
@@ -97,7 +98,7 @@ Read `findings.inline` (and `off_diff` / `offDiff`) sorted by severity. Fix or e
 
 ```bash
 mg review --json --context "…"
-# optional: --swarm off|normal|max --context-file … --thread … --wait / --no-wait --timeout
+# optional: --swarm off|normal|max --swarm-max --context-file … --thread … --wait / --no-wait --timeout
 # context files must live inside the repo under review
 ```
 

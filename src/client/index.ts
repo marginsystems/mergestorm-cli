@@ -153,6 +153,7 @@ export {
   noPrReviewYetMessage,
   collectReviewInput,
   formatReviewSubmitError,
+  reviewRefusalMessage,
   isTransientReviewPollError,
   isTransientReviewPollStatus,
   loadReviewContext,
@@ -165,7 +166,15 @@ export {
   type PollPrVortexReviewOptions,
   type ReviewInput,
   type SubmitReviewOptions,
+  type SubmittedReview,
 } from "../commands/review-client.js";
+
+export {
+  collectSwarmMaxInput,
+  submitSwarmMaxReview,
+  type SubmitSwarmMaxOptions,
+  type SwarmMaxInput,
+} from "../commands/swarm-max-client.js";
 
 export {
   REVIEW_JOB_ENVELOPE_SCHEMA,

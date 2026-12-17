@@ -35,15 +35,29 @@ export const MAX_CONTEXT_FILE_CHARS = 16_000;
 const MAX_CONTEXT_FILES_TOTAL = 60_000;
 export const MAX_IDEMPOTENCY_KEY_CHARS = 128;
 
-export type ReviewInput = {
+export type ReviewSource = {
   thread: string;
   branch: string;
   repo?: string;
+};
+
+export type ReviewInput = ReviewSource & {
   baseLabel: string;
   headLabel: string;
   diff: string;
   files: { path: string; content: string }[];
 };
+
+export function reviewSource(cwd = process.cwd()): ReviewSource {
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim() || "local";
+  const thread = `local/${branch}`.replace(/[^a-zA-Z0-9._/-]/g, "-").slice(0, 120);
+  const originRepo = parseGithubOriginRepo(cwd);
+  return {
+    thread,
+    branch,
+    ...(originRepo ? { repo: `${originRepo.owner}/${originRepo.repo}` } : {}),
+  };
+}
 
 export async function collectReviewInput(
   base: string,
@@ -63,7 +77,7 @@ export async function collectReviewInput(
         (name) => `:(literal)${relative(canonicalCwd, join(root, name))}`,
       );
       // Collection must not execute configured diff or text conversion helpers.
-      diff = git(["diff", "--no-ext-diff", "--no-textconv", `${base}...${head}`, "--", ...specs], cwd);
+      diff = git(["diff", "--no-ext-diff", "--no-textconv", "--end-of-options", `${base}...${head}`, "--", ...specs], cwd);
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -76,13 +90,8 @@ export async function collectReviewInput(
   if (!diff.trim()) return null;
 
   const files = await collectChangedFiles(base, head, cwd, sandboxRoot);
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim() || "local";
-  const thread = `local/${branch}`.replace(/[^a-zA-Z0-9._/-]/g, "-").slice(0, 120);
-  const originRepo = parseGithubOriginRepo(cwd);
   return {
-    thread,
-    branch,
-    ...(originRepo ? { repo: `${originRepo.owner}/${originRepo.repo}` } : {}),
+    ...reviewSource(cwd),
     baseLabel: base,
     headLabel: head,
     diff,
@@ -204,7 +213,14 @@ export async function loadReviewContext(
 }
 
 const REPLAYED_JOB_RESUBMIT_STATUSES: readonly string[] = ["failed", "quota_exceeded"];
-const MAX_REPLAYED_JOB_RESUBMITS = 5;
+export const MAX_REPLAYED_JOB_RESUBMITS = 5;
+
+export type SubmittedReview = { status: number; row: ReviewJobRow; retryAfterSeconds?: number };
+
+export function isResubmittedReplay(submitted: SubmittedReview): boolean {
+  return submitted.status === 200 && Boolean(submitted.row.job_id ?? submitted.row.id) &&
+    REPLAYED_JOB_RESUBMIT_STATUSES.includes(submitted.row.status ?? "");
+}
 
 function reviewIdempotencyKey(
   input: ReviewInput,
@@ -223,24 +239,27 @@ export async function submitReview(
   cfg: Config,
   input: ReviewInput,
   opts: SubmitReviewOptions = {},
-): Promise<{ status: number; row: ReviewJobRow; retryAfterSeconds?: number }> {
+): Promise<SubmittedReview> {
   const explicitKey = opts.idempotencyKey?.trim() || undefined;
   let idempotencyKey = explicitKey ?? reviewIdempotencyKey(input, opts);
   for (let resubmits = 0; ; resubmits++) {
-    const submitted = await postReview(cfg, input, opts, idempotencyKey);
-    const replayedJobId = submitted.row.job_id ?? submitted.row.id ?? null;
-    if (explicitKey || submitted.status !== 200 || !replayedJobId || resubmits >= MAX_REPLAYED_JOB_RESUBMITS ||
-      !REPLAYED_JOB_RESUBMIT_STATUSES.includes(submitted.row.status ?? "")) return submitted;
-    idempotencyKey = reviewIdempotencyKey(input, opts, replayedJobId);
+    const submitted = await postReviewRequest(cfg, input, opts, {
+      diff: input.diff,
+      files: input.files,
+      ...(opts.swarm ? { swarm: opts.swarm } : {}),
+      idempotency_key: idempotencyKey,
+    });
+    if (explicitKey || resubmits >= MAX_REPLAYED_JOB_RESUBMITS || !isResubmittedReplay(submitted)) return submitted;
+    idempotencyKey = reviewIdempotencyKey(input, opts, submitted.row.job_id ?? submitted.row.id ?? null);
   }
 }
 
-async function postReview(
+export async function postReviewRequest(
   cfg: Config,
-  input: ReviewInput,
+  input: ReviewSource & { baseLabel: string; headLabel: string },
   opts: SubmitReviewOptions,
-  idempotencyKey: string,
-): Promise<{ status: number; row: ReviewJobRow; retryAfterSeconds?: number }> {
+  change: Record<string, unknown>,
+): Promise<SubmittedReview> {
   const { status, body, retryAfterSeconds } = await apiFetch(cfg, "/api/v1/reviews", {
     method: "POST",
     json: {
@@ -249,12 +268,9 @@ async function postReview(
       ...(input.repo ? { repo: input.repo } : {}),
       base_label: input.baseLabel,
       head_label: input.headLabel,
-      diff: input.diff,
-      files: input.files,
-      ...(opts.swarm ? { swarm: opts.swarm } : {}),
+      ...change,
       ...(opts.context ? { context: opts.context } : {}),
       ...(opts.contextFiles?.length ? { context_files: opts.contextFiles } : {}),
-      idempotency_key: idempotencyKey,
       ...(opts.webhookUrl ? { webhook_url: opts.webhookUrl } : {}),
     },
     signal: opts.signal,
@@ -279,6 +295,17 @@ function reviewSubmitErrorText(body: unknown): string {
     if (trimmed && !trimmed.startsWith("<")) return trimmed.slice(0, 240);
   }
   return "";
+}
+
+const REFUSALS_WITH_OWN_MESSAGE: readonly string[] = ["vortex_swarm_plan_required", "too_many_checkouts"];
+
+export function reviewRefusalMessage(submitted: SubmittedReview): string | null {
+  const refusal = submitted.row.error ?? "";
+  if (!REFUSALS_WITH_OWN_MESSAGE.includes(refusal)) return null;
+  const message = reviewSubmitErrorText(submitted.row);
+  return submitted.status === 429 && submitted.retryAfterSeconds !== undefined
+    ? `${message} Retry after ${Math.ceil(submitted.retryAfterSeconds)}s.`
+    : message;
 }
 
 /**
@@ -325,7 +352,7 @@ export function stretchedPollIntervalMs(elapsedMs: number, intervalMs: number): 
   return Math.round(intervalMs + t * (REVIEW_POLL_MAX_INTERVAL_MS - intervalMs));
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));

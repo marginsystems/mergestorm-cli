@@ -122,7 +122,7 @@ export function defaultLayerBranchName(explicit?: string): string {
  * (`git rev-list --count base..head`). Used by stack submit to refuse empty layers.
  */
 export function commitsAheadOf(base: string, head: string, cwd = process.cwd()): number {
-  const out = git(["rev-list", "--count", `${base}..${head}`], cwd).trim();
+  const out = git(["rev-list", "--count", "--end-of-options", `${base}..${head}`], cwd).trim();
   const n = Number.parseInt(out, 10);
   if (!Number.isFinite(n) || n < 0) {
     throw new Error(`Could not count commits on ${head} ahead of ${base}`);
@@ -150,7 +150,7 @@ export function pushBranch(branch: string, cwd = process.cwd()): void {
 /** First line of the tip commit on `branch` (for PR title). */
 export function tipCommitSubject(branch: string, cwd = process.cwd()): string {
   try {
-    const s = git(["log", "-1", "--format=%s", branch], cwd).trim();
+    const s = git(["log", "-1", "--format=%s", "--end-of-options", branch], cwd).trim();
     if (s) return s;
     console.warn(`Warning: no commit message on ${branch}; using branch name as PR title`);
     return branch;
@@ -163,7 +163,7 @@ export function tipCommitSubject(branch: string, cwd = process.cwd()): string {
 /** Full tip commit message on `branch` (subject + body; for PR description). */
 export function tipCommitMessage(branch: string, cwd = process.cwd()): string {
   try {
-    const s = git(["log", "-1", "--format=%B", branch], cwd);
+    const s = git(["log", "-1", "--format=%B", "--end-of-options", branch], cwd);
     if (s.trim()) return s;
     return tipCommitSubject(branch, cwd);
   } catch {

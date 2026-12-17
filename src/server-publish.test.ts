@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -343,6 +343,21 @@ test("readPublicationCommits refuses a commit time outside the publishable range
     () => readPublicationCommits(readGit, "main", "dot/feature", badName),
     (err) => err instanceof CommandError && err.code === "unsupported_publication" && /not valid UTF-8/.test(err.message),
   );
+});
+
+test("publishWorkingBranch reports an option-like branch as missing and writes no file", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "mg-publish-option-"));
+  try {
+    spawnSync("git", ["init", "-q", "-b", "main"], { cwd });
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "first"], { cwd });
+    await assert.rejects(
+      publishWorkingBranch({ cwd, owner: "acme", repo: "widgets", branch: "--output=written", base: "main", cfg: CFG }),
+      /Branch missing locally: --output=written/,
+    );
+    assert.deepEqual(readdirSync(cwd), [".git"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 function workingBranchCase(base: string | undefined, extend?: boolean) {

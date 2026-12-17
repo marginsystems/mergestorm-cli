@@ -89,6 +89,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "mergestorm review [base] [head] Review git diff base...head",
       "  [--json] [--wait|--no-wait] [--timeout seconds]",
       "  [--swarm on|off]",
+      "  [--swarm-max]  Upload the committed repository, run Swarm and search all of it for what the change breaks (charged by usage, more than Swarm)",
       "  [--context text] [--context-file path] [--thread slug]",
       "  [--idempotency-key k] [--webhook-url https://…]",
       "  HTTP 429 exits 7 (rate_limited) with retry_after_seconds",

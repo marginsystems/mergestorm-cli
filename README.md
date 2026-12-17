@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.84`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.85`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.84                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.85                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.84: Swarm Max: settings --swarm-max on             │
+│       ▀       New in v0.3.85: Review: --swarm-max reads the whole repo       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -244,10 +244,13 @@ mergestorm review              # discovered trunk (origin/HEAD, main, or master)
 mergestorm review develop      # develop...HEAD
 mergestorm review main feat/x  # main...feat/x
 mergestorm review main --swarm on
+mergestorm review --swarm-max  # search the whole repository for what the change breaks
 mergestorm review --json --context "focus on auth" --context-file docs/adr/007.md
 ```
 
 `--swarm` turns Swarm mode on or off for the first review: `off` runs a standard Vortex review; `on` enables Swarm mode for deeper first-pass coverage. Both are charged by usage. `normal` and `max` are older names for `on` and still work. Omit it to use the signed-in user's saved swarm mode, set in the dashboard or with `mergestorm settings --swarm on|off`. Swarm needs a paid plan, or pack credits that remain; without either the review runs as `off`. Status and job output show `Swarm: <mode>`.
+
+`--swarm-max` runs Swarm Max, the deepest mode: Swarm runs as usual, and Vortex also searches the rest of the repository for what the change breaks and lists more findings. It runs only when you pass the flag, takes no value, is charged by usage (more than Swarm), and needs a paid plan or pack credits that remain. The CLI packs the files of the head commit and the diff and uploads them; uncommitted and ignored files are never sent, and images, archives, build output, dependency folders and files over 1.5 MB are left out. The limits are 100 MB compressed, 1 GB and 200,000 files unpacked, and a 32 MB diff. The upload is deleted when the review finishes, or after 24 hours. The wait is 30 minutes unless you pass `--timeout`. The further findings are printed last, under "More findings", and have `listed: true` in `--json`.
 
 `--router` and `--specialists` are no longer used: Vortex specialists were replaced by swarm mode. Both flags are still accepted so old scripts keep working; passing either prints one notice on stderr and sends nothing for it.
 

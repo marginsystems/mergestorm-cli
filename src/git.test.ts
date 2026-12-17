@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { collectChangedFiles, parseGithubOriginRepo } from "./git.js";
+import { changedNamesInSandbox, collectChangedFiles, parseGithubOriginRepo } from "./git.js";
 
 async function committedRepo(prefix: string): Promise<{ root: string; repo: string }> {
   const root = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -181,6 +181,21 @@ test("collectChangedFiles keeps reading the working tree when head is the checko
       assert.equal(byPath.get("README.md"), "uncommitted edit\n", head);
       assert.equal(byPath.get("src/new.ts"), "export const added = true;\n", head);
     }
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("a base or a head that looks like a git option fails and writes no file", async () => {
+  const f = await featureBranchRepo("mg-git-option-");
+  try {
+    const before = await readdir(f.repo);
+    for (const [base, head] of [["--output=written", "feature"], ["main", "--output=written"]] as const) {
+      await assert.rejects(changedNamesInSandbox(base, head, f.repo), `${base} ${head}`);
+      await assert.rejects(collectChangedFiles(base, head, f.repo), `${base} ${head}`);
+    }
+    assert.deepEqual(await readdir(f.repo), before);
+    assert.deepEqual((await changedNamesInSandbox("main", "feature", f.repo)).sort(), ["README.md", "readme-link", "src/new.ts"]);
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }

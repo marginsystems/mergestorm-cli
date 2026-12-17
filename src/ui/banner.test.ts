@@ -178,10 +178,10 @@ test("what's new covers the shipped package version (no empty pane)", () => {
   const rows = buildBannerRows(loggedIn(cliVersion()), 120);
   const text = stripAnsi(rows.join("\n"));
   assert.match(text, new RegExp(`New in v${cliVersion().replace(/\./g, "\\.")}`));
-  assert.match(text, /Swarm Max: settings --swarm-max on/);
+  assert.match(text, /Review: --swarm-max reads the whole repo/);
 
   const narrowText = stripAnsi(buildBannerRows(loggedIn(cliVersion()), 80).join("\n"));
-  assert.match(narrowText, /Swarm Max: settings/);
+  assert.match(narrowText, /Review: --swarm-max/);
 });
 
 test("idle banner paints every tornado row verbatim", () => {

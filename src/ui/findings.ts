@@ -9,6 +9,7 @@ export type ReviewFindings = {
     title?: string;
     specialist?: string;
     ownerDecision?: { text?: string };
+    listed?: boolean;
   }[];
   off_diff?: {
     path?: string;
@@ -16,6 +17,7 @@ export type ReviewFindings = {
     severity: string;
     body: string;
     ownerDecision?: { text?: string };
+    listed?: boolean;
   }[];
   offDiff?: {
     path?: string;
@@ -23,6 +25,7 @@ export type ReviewFindings = {
     severity: string;
     body: string;
     ownerDecision?: { text?: string };
+    listed?: boolean;
   }[];
 };
 
@@ -37,20 +40,23 @@ export function formatFindingsLines(
   findings: ReviewFindings | null | undefined,
   opts: RenderFindingsOptions = {},
 ): string[] {
-  const lines: string[] = [];
   const inline = findings?.inline ?? [];
   const off = findings?.off_diff ?? findings?.offDiff ?? [];
-  for (const c of inline) {
-    const lane = c.specialist ? `[${c.specialist}]` : "";
-    lines.push(
-      `[${c.severity}]${lane} ${c.path}:${c.line}${c.title ? ` — ${c.title}` : ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
-    );
-    lines.push(c.body);
-  }
-  for (const c of off) {
-    lines.push(`[${c.severity}] off-diff ${c.path ?? ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`);
-    lines.push(c.body);
-  }
+  const linesFor = (listed: boolean): string[] => [
+    ...inline.filter((c) => (c.listed === true) === listed).flatMap((c) => {
+      const lane = c.specialist ? `[${c.specialist}]` : "";
+      return [
+        `[${c.severity}]${lane} ${c.path}:${c.line}${c.title ? ` — ${c.title}` : ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
+        c.body,
+      ];
+    }),
+    ...off.filter((c) => (c.listed === true) === listed).flatMap((c) => [
+      `[${c.severity}] off-diff ${c.path ?? ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
+      c.body,
+    ]),
+  ];
+  const more = linesFor(true);
+  const lines = [...linesFor(false), ...(more.length > 0 ? ["More findings (lower confidence):", ...more] : [])];
   if (opts.emptyMessage && inline.length === 0 && off.length === 0) {
     lines.push("No findings.");
   }

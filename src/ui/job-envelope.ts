@@ -14,6 +14,7 @@ export type ReviewJobRow = {
   specialists_requested?: string[] | null;
   specialists_run?: string[] | null;
   swarm_mode?: string | null;
+  swarm_max?: boolean | null;
   swarm_models?: string[] | null;
   verdict?: string | null;
   summary?: string | null;
@@ -38,6 +39,7 @@ export type ReviewJobEnvelope = {
   specialists_requested: string[];
   specialists_run: string[];
   swarm_mode: string | null;
+  swarm_max: boolean;
   swarm_models: string[];
   verdict: string | null;
   summary: string | null;
@@ -58,6 +60,7 @@ export type ReviewEnvelopeFallbacks = {
   baseLabel?: string | null;
   headLabel?: string | null;
   swarmMode?: string | null;
+  swarmMax?: boolean;
   error?: string | null;
   retryAfterSeconds?: number | null;
 };
@@ -88,6 +91,7 @@ export function toReviewJobEnvelope(
     specialists_run:
       row?.specialists_run ?? findings?.specialists_run ?? [],
     swarm_mode: row?.swarm_mode ?? fallback.swarmMode ?? null,
+    swarm_max: row?.swarm_max ?? fallback.swarmMax ?? false,
     swarm_models: row?.swarm_models ?? [],
     verdict: row?.verdict ?? null,
     summary: row?.summary ?? null,
@@ -105,8 +109,9 @@ export function toReviewJobEnvelope(
 }
 
 export function swarmLabel(
-  envelope: Pick<ReviewJobEnvelope, "swarm_mode" | "swarm_models">,
+  envelope: Pick<ReviewJobEnvelope, "swarm_mode" | "swarm_models"> & { swarm_max?: boolean },
 ): string | null {
+  if (envelope.swarm_max) return "max";
   const mode = envelope.swarm_mode === "normal" || envelope.swarm_mode === "max" ? "on" : envelope.swarm_mode;
   return mode || null;
 }

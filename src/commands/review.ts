@@ -31,8 +31,12 @@ import {
   pollReview,
   type PollReviewOptions,
   formatReviewSubmitError,
+  reviewRefusalMessage,
   submitReview,
+  type ReviewContextPayload,
+  type SubmittedReview,
 } from "./review-client.js";
+import { SWARM_MAX_POLL_TIMEOUT_MS, collectSwarmMaxInput, submitSwarmMaxReview } from "./swarm-max-client.js";
 
 export {
   REVIEW_POLL_MAX_TRANSIENT_RETRIES,
@@ -59,6 +63,7 @@ export type ParsedReviewArgs = {
   base?: string;
   head?: string;
   swarm?: VortexSwarmMode;
+  swarmMax: boolean;
   retiredFleetFlags: boolean;
   format: "pretty" | "json";
   wait: boolean;
@@ -71,8 +76,9 @@ export type ParsedReviewArgs = {
 };
 
 const REVIEW_USAGE =
-  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--swarm on|off] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
-  "Uploads over 1 MB / 1_000_000 are rejected with HTTP 413 and do not create a job.";
+  "usage: mergestorm review [base] [head] [--json] [--wait|--no-wait] [--timeout seconds] [--swarm on|off] [--swarm-max] [--context text] [--context-file path] [--idempotency-key k] [--webhook-url https://…] [--thread slug]\n" +
+  "Uploads over 1 MB / 1_000_000 are rejected with HTTP 413 and do not create a job.\n" +
+  "--swarm-max uploads the committed repository (up to 100 MB compressed) and searches all of it for what the change breaks.";
 
 function usageError(message = REVIEW_USAGE): CommandError {
   return new CommandError(message, REVIEW_EXIT.usage, "usage");
@@ -100,7 +106,8 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
   let format: "pretty" | "json" = "pretty";
   let wait = true;
   let waitFlag: "--wait" | "--no-wait" | null = null;
-  let timeoutMs = REVIEW_POLL_DEFAULT_TIMEOUT_MS;
+  let timeoutMs: number | undefined;
+  let swarmMax = false;
   let context: string | undefined;
   const contextFiles: string[] = [];
   let idempotencyKey: string | undefined;
@@ -135,6 +142,13 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
         throw usageError("--swarm must be on or off");
       }
       swarm = mode;
+      continue;
+    }
+    if (a === "--swarm-max" || a.startsWith("--swarm-max=")) {
+      if (a !== "--swarm-max" || ["on", "off"].includes(args[i + 1] ?? "")) {
+        throw usageError("--swarm-max takes no value: pass it to run Swarm Max, leave it out to not run it");
+      }
+      swarmMax = true;
       continue;
     }
     if (a === "--router" || a === "--specialists") {
@@ -205,14 +219,16 @@ export function parseReviewArgs(args: string[]): ParsedReviewArgs {
     positional.push(a);
   }
   if (positional.length > 2) throw usageError();
+  if (swarmMax && swarm === "off") throw usageError("--swarm-max and --swarm off cannot be combined");
   return {
     base: positional[0],
     head: positional[1],
     swarm,
+    swarmMax,
     retiredFleetFlags,
     format,
     wait,
-    timeoutMs,
+    timeoutMs: timeoutMs ?? (swarmMax ? SWARM_MAX_POLL_TIMEOUT_MS : REVIEW_POLL_DEFAULT_TIMEOUT_MS),
     context,
     contextFiles,
     idempotencyKey,
@@ -283,7 +299,8 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
   const fallback: ReviewEnvelopeFallbacks = {
     baseLabel: base,
     headLabel: head,
-    swarmMode: parsed.swarm ?? null,
+    swarmMode: parsed.swarmMax ? "max" : (parsed.swarm ?? null),
+    swarmMax: parsed.swarmMax,
   };
   let jsonPrinted = false;
   let webhookSecret: string | null = null;
@@ -303,34 +320,41 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
   try {
     const cfg = await loadConfig();
     progress(`Collecting diff ${base}...${head} …`);
-    const input = await collectReviewInput(base, head);
-    if (!input) {
+    const collected = parsed.swarmMax
+      ? { swarmMax: true as const, input: await collectSwarmMaxInput(base, head) }
+      : { swarmMax: false as const, input: await collectReviewInput(base, head) };
+    if (!collected.input) {
       if (json) printJson(null, { status: "no_changes" });
       else console.log("No changes to review.");
       return;
     }
-    if (parsed.thread) input.thread = parsed.thread;
-    fallback.threadSlug = input.thread;
-    const extras = await loadReviewContext({
+    if (parsed.thread) collected.input.thread = parsed.thread;
+    fallback.threadSlug = collected.input.thread;
+    const extras: ReviewContextPayload = await loadReviewContext({
       context: parsed.context,
       contextFiles: parsed.contextFiles,
     });
 
-    progress(
-      `Submitting review (${Buffer.byteLength(input.diff, "utf8")} byte diff, ${input.files.length} file(s))…`,
-    );
-    if (parsed.swarm) progress(`Swarm: ${parsed.swarm === "off" ? "off" : "on"}`);
-
-    let submitted: { status: number; row: ReviewJobRow; retryAfterSeconds?: number };
+    const submission = {
+      context: extras.context,
+      contextFiles: extras.contextFiles,
+      idempotencyKey: parsed.idempotencyKey,
+      webhookUrl: parsed.webhookUrl,
+      signal: opts.signal,
+    };
+    let submitted: SubmittedReview;
     try {
-      submitted = await submitReview(cfg, input, {
-        swarm: parsed.swarm,
-        context: extras.context,
-        contextFiles: extras.contextFiles,
-        idempotencyKey: parsed.idempotencyKey,
-        webhookUrl: parsed.webhookUrl,
-        signal: opts.signal,
-      });
+      if (collected.swarmMax) {
+        progress("Swarm: max");
+        submitted = await submitSwarmMaxReview(cfg, collected.input, { ...submission, onProgress: progress });
+      } else {
+        const { input } = collected;
+        progress(
+          `Submitting review (${Buffer.byteLength(input.diff, "utf8")} byte diff, ${input.files.length} file(s))…`,
+        );
+        if (parsed.swarm) progress(`Swarm: ${parsed.swarm === "off" ? "off" : "on"}`);
+        submitted = await submitReview(cfg, input, { swarm: parsed.swarm, ...submission });
+      }
     } catch (err) {
       if (!isTransientReviewPollError(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
@@ -342,14 +366,14 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     webhookSecret = submitted.row.webhook_secret ?? null;
 
     if (submitted.status === 402) {
-      const message =
+      const message = reviewRefusalMessage(submitted) ??
         "Review limit reached for this period. Upgrade at https://mergestorm.ai/billing";
       if (json) printJson(submitted.row, { status: "quota_exceeded", error: message });
       throw new CommandError(message, REVIEW_EXIT.quota, "review_quota");
     }
     if (submitted.status === 429) {
       const retryAfterSeconds = submitted.retryAfterSeconds;
-      const message = rateLimitedMessage(retryAfterSeconds);
+      const message = reviewRefusalMessage(submitted) ?? rateLimitedMessage(retryAfterSeconds);
       if (json) {
         printJson(submitted.row, {
           status: "rate_limited",

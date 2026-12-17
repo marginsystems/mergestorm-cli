@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { commitsAheadOf } from "./git-stack.js";
+import { commitsAheadOf, tipCommitMessage, tipCommitSubject } from "./git-stack.js";
 
 async function repoWithMain(): Promise<{ root: string; repo: string }> {
   const root = await mkdtemp(path.join(os.tmpdir(), "mg-commits-ahead-"));
@@ -37,6 +37,20 @@ test("commitsAheadOf counts commits unique to head", async () => {
     execFileSync("git", ["add", "a.ts"], { cwd: f.repo });
     execFileSync("git", ["commit", "-qm", "work"], { cwd: f.repo });
     assert.equal(commitsAheadOf("main", "ms/work", f.repo), 1);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("a branch that looks like a git option is never read as one", async () => {
+  const f = await repoWithMain();
+  try {
+    assert.equal(tipCommitSubject("--output=written", f.repo), "--output=written");
+    assert.equal(tipCommitMessage("--output=written", f.repo), "--output=written");
+    assert.throws(() => commitsAheadOf("--output=written", "main", f.repo));
+    assert.deepEqual((await readdir(f.repo)).sort(), [".git", "README.md"]);
+    assert.equal(tipCommitSubject("main", f.repo), "fixture");
+    assert.equal(tipCommitMessage("main", f.repo).trim(), "fixture");
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }

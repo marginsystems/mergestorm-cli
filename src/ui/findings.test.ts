@@ -98,3 +98,15 @@ test("renderFindings(null | undefined) prints empty message", () => {
     console.log = original;
   }
 });
+
+test("formatFindingsLines prints listed findings after the others under their own line", () => {
+  const finding = { path: "a.ts", line: 1, severity: "info", body: "body" };
+  const lines = formatFindingsLines({
+    inline: [{ ...finding, title: "Listed", listed: true }, { ...finding, title: "Real", severity: "warning" }],
+    offDiff: [{ path: "b.ts", severity: "info", body: "far", listed: true }, { path: "c.ts", severity: "warning", body: "near" }],
+  });
+  assert.deepEqual(lines, [
+    "[warning] a.ts:1 — Real", "body", "[warning] off-diff c.ts", "near",
+    "More findings (lower confidence):", "[info] a.ts:1 — Listed", "body", "[info] off-diff b.ts", "far",
+  ]);
+});

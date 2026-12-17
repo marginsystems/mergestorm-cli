@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { submitReview, type ReviewInput } from "./review-client.js";
+import { reviewRefusalMessage, submitReview, type ReviewInput } from "./review-client.js";
 
 const cfg = { apiKey: "msk_test", apiBase: "http://127.0.0.1:9" };
 const input: ReviewInput = {
@@ -71,4 +71,23 @@ test("submitReview resubmits past a replayed failed job and returns a replayed l
   const kept = await submitReview(cfg, input, { idempotencyKey: "caller-key" });
   assert.equal(kept.row.status, "failed");
   assert.equal(explicit.length, 1);
+});
+
+test("a Swarm review sends the same request and key as before Swarm Max", async () => {
+  const posts = mockPosts([{ status: 202, body: { job_id: "job-1", status: "queued" } }]);
+  await submitReview(cfg, input, { swarm: "max", context: "why" });
+  assert.deepEqual(posts[0], {
+    thread: "feature", branch: "feature", base_label: "main", head_label: "HEAD", diff: input.diff, files: input.files,
+    swarm: "max", context: "why", idempotency_key: "mg-auto-f2f143d6e1d4c8b286d1bff253a25b1ecad0449d763d2734a68daf12f59f052d",
+  });
+});
+
+test("reviewRefusalMessage passes on the API's words only for refusals the general text would get wrong", () => {
+  assert.equal(reviewRefusalMessage({ status: 402, row: { error: "vortex_swarm_plan_required", message: "Paid plans only." } as never }), "Paid plans only.");
+  assert.equal(
+    reviewRefusalMessage({ status: 429, row: { error: "too_many_checkouts", message: "You already have 5." } as never, retryAfterSeconds: 60 }),
+    "You already have 5. Retry after 60s.",
+  );
+  assert.equal(reviewRefusalMessage({ status: 402, row: { error: "Monthly limit reached" } }), null);
+  assert.equal(reviewRefusalMessage({ status: 429, row: { error: "rate_limited" } }), null);
 });
