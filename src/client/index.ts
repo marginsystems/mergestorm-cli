@@ -178,6 +178,7 @@ export {
 
 export {
   REVIEW_JOB_ENVELOPE_SCHEMA,
+  partialReviewNote,
   toReviewJobEnvelope,
   type ReviewEnvelopeFallbacks,
   type ReviewJobEnvelope,
@@ -187,6 +188,7 @@ export {
 export { discoverTrunk } from "../git-stack.js";
 
 export { parseGithubOriginRepo } from "../git.js";
+export { repoNotConnectedMessage } from "../repo-not-connected.js";
 
 export { BOUNCE_KIND_LABELS, deriveStackAgentsBusy, mergeQueueBounceLabel, type StackAgentsBusy } from "../stack-dto.js";
 
@@ -197,6 +199,8 @@ export {
   StackWatchError,
   StackWatchTimeoutError,
   pollStackWatch,
+  waitForStack,
+  type StackWaitDependencies,
   type PollStackWatchOptions,
   type StackWatchCursor,
   type StackWatchEnvelope,

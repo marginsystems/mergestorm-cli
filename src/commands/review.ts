@@ -13,6 +13,7 @@ import { formatFindingsLines, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
 import { present } from "../ui/present.js";
 import {
+  coverageLabel,
   swarmLabel,
   toReviewJobEnvelope,
   type ReviewEnvelopeFallbacks,
@@ -476,6 +477,8 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
     const result: string[] = [
       `Verdict: ${ansi.bold(row.verdict ?? "comment")}`,
     ];
+    const files = coverageLabel(row);
+    if (files) result.push(ansi.yellow(`Files: ${files}`));
     const swarm = swarmLabel(toReviewJobEnvelope(row, fallback));
     if (swarm) result.push(ansi.dim(`Swarm: ${swarm}`));
     if (ran.length > 0) result.push(ansi.dim(`Specialists: ${ran.join(", ")}`));

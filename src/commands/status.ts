@@ -12,6 +12,7 @@ import { ansi } from "../ui/ansi.js";
 import { renderFindings, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
 import {
+  coverageLabel,
   swarmLabel,
   toReviewJobEnvelope,
   type ReviewEnvelopeFallbacks,
@@ -99,6 +100,8 @@ function printPretty(row: ReviewJobRow): void {
   const envelope = toReviewJobEnvelope(row);
   console.log(`Status:  ${envelope.status}`);
   if (envelope.verdict) console.log(`Verdict: ${ansi.bold(envelope.verdict)}`);
+  const files = coverageLabel(envelope);
+  if (files) console.log(ansi.yellow(`Files:   ${files}`));
   const swarm = swarmLabel(envelope);
   if (swarm) console.log(`Swarm:   ${swarm}`);
   if (envelope.specialists_run.length > 0) {

@@ -90,6 +90,14 @@ test("openTabsBrowser surfaces a revoked key instead of claiming the API is unre
   assert.doesNotMatch(text, /API unreachable/);
 });
 
+test("formatJobDetailLines shows how many files a partial review read", () => {
+  const coverage = { total: 42, read: 40, partial: 0, unread: 2, partial_paths: [], unread_paths: ["a.ts", "b.ts"] };
+  const lines = formatJobDetailLines({ job_id: "a", status: "completed", truncated: true, findings: { coverage } }).map(stripAnsi);
+  assert.ok(lines.includes("  Files    40 of 42 read in full, 2 not read"));
+  const whole = formatJobDetailLines({ job_id: "a", status: "completed", truncated: false }).map(stripAnsi);
+  assert.equal(whole.some((line) => line.startsWith("  Files")), false);
+});
+
 test("formatJobDetailLines shows the swarm and skips it when the job had none", () => {
   const swarm = formatJobDetailLines({
     job_id: "job_swarm",

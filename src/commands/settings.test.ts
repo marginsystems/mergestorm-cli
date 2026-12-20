@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { buildConfigRows } from "./browse.js";
 import { CommandError } from "../errors.js";
+import { repoNotConnectedMessage } from "../repo-not-connected.js";
 import {
   cmdSettings,
   formatSettingsLines,
@@ -568,6 +569,17 @@ test("cmdSettings --repo surfaces the API message when the account did not conne
   await assert.rejects(
     cmdSettings(["--repo", "acme/app", "--auto-patch", "off"]),
     (err: unknown) => err instanceof CommandError && /acme\/app is not connected to this account/.test(err.message),
+  );
+});
+
+test("cmdSettings --repo says how to connect a repository missing from the list", async () => {
+  useTestEnv();
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ repos: [REPO_BODY] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  await assert.rejects(
+    cmdSettings(["--repo", "acme/missing"]),
+    (err: unknown) => err instanceof CommandError && err.message === repoNotConnectedMessage("acme", "missing"),
   );
 });
 

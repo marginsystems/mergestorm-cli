@@ -2001,7 +2001,7 @@ export type PrFindingDismissResult = {
     other_gates: "unchanged";
   };
   stack_id: string | null;
-  threads?: Array<{ finding_id: string; state: "resolved" | "already_resolved" | "not_found" | "refused" | "failed" }>;
+  threads?: Array<{ finding_id: string; state: "resolved" | "already_resolved" | "not_found" | "refused" | "no_write_app" | "failed" }>;
   replied_threads?: string[];
 };
 
@@ -2016,18 +2016,28 @@ export function dismissThreadsLine(result: Pick<PrFindingDismissResult, "threads
   const failed = threads.filter((thread) => thread.state === "failed").map((thread) => thread.finding_id);
   const missing = threads.filter((thread) => thread.state === "not_found").map((thread) => thread.finding_id);
   const refused = threads.filter((thread) => thread.state === "refused").map((thread) => thread.finding_id);
+  const noWriteApp = threads.filter((thread) => thread.state === "no_write_app").map((thread) => thread.finding_id);
+  const toldInThread = noWriteApp.filter((findingId) => replied.includes(findingId));
+  const open = [...noWriteApp, ...refused];
   return [
     ...repliedLine,
     `GitHub threads: ${closed} of ${threads.length} resolved.`,
     ...(failed.length ? [`Could not resolve ${failed.join(", ")}; run the same dismissal again to retry.`] : []),
     ...(missing.length ? [`No thread found for ${missing.join(", ")}.`] : []),
+    ...(noWriteApp.length
+      ? [
+          `GitHub would not let Mergestorm close ${noWriteApp.join(", ")}: closing a conversation needs an app with write access to the repository's code, no such Mergestorm app is installed on this repository, and Vortex only reads code. ` +
+            `Install Mergestorm Surge on this repository (${SURGE_INSTALL_URL}) and Mergestorm closes them from then on.` +
+            (toldInThread.length ? ` Vortex's reply in the thread of ${toldInThread.join(", ")} already says this and gives the link.` : ""),
+        ]
+      : []),
     ...(refused.length
       ? [
           `GitHub would not let Mergestorm close ${refused.join(", ")}: closing a conversation needs an app with write access to the repository's code, and Vortex only reads code. ` +
-            `If Mergestorm Surge is not installed on this repository, install it (${SURGE_INSTALL_URL}) and Mergestorm closes them from then on; if it is installed, check that it has write access to the repository's contents. ` +
-            `Until then, resolve ${refused.join(", ")} on GitHub. The dismissal is recorded.`,
+            `If Mergestorm Surge or Cyclone is installed on this repository, check that it has write access to the repository's contents; if neither is, install Mergestorm Surge (${SURGE_INSTALL_URL}).`,
         ]
       : []),
+    ...(open.length ? [`Until then, resolve ${open.join(", ")} on GitHub. The dismissal is recorded.`] : []),
   ].join(" ");
 }
 

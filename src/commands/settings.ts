@@ -14,6 +14,7 @@ import {
 import { BEARER_SETTINGS, BEARER_SETTINGS_FLAGS } from "../automation-catalog.js";
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
+import { repoNotConnectedMessage } from "../repo-not-connected.js";
 import { present } from "../ui/present.js";
 import { readOnlyRowWords, type TabsConfigRow } from "../ui/tabs.js";
 import { buildConfigRows, canBrowse, openTabsBrowser } from "./browse.js";
@@ -168,7 +169,7 @@ async function cmdRepoSettings(
       const wanted = `${scope.owner}/${scope.repo}`.toLowerCase();
       repos = repos.filter((entry) => `${entry.owner}/${entry.repo}`.toLowerCase() === wanted);
       if (repos.length === 0) {
-        throw new CommandError(`${scope.owner}/${scope.repo} is not connected to this account.`);
+        throw new CommandError(repoNotConnectedMessage(scope.owner, scope.repo));
       }
     }
   }

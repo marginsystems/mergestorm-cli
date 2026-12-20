@@ -135,6 +135,15 @@ test("cmdStatus pretty prints the swarm, run specialists and credits", async () 
   assert.doesNotMatch(text, /mergestorm\.review_job\/v1/);
 });
 
+test("cmdStatus pretty prints how many files a partial review read", async () => {
+  withApiKey();
+  const coverage = { total: 42, read: 40, partial: 0, unread: 2, partial_paths: [], unread_paths: ["a.ts", "b.ts"] };
+  mockStatusFetch([{ status: 200, body: { ...completedRow, truncated: true, findings: { inline: [], off_diff: [], coverage } } }]);
+  const captured = await captureStatusOutput(() => cmdStatus(["job_done", "--pretty"]));
+  assert.equal(captured.error, null);
+  assert.match(captured.stdout.join("\n"), /Files: +40 of 42 read in full, 2 not read/);
+});
+
 test("cmdStatus pretty prints nothing about swarm when the job had none", async () => {
   withApiKey();
   mockStatusFetch([{ status: 200, body: { ...completedRow, swarm_mode: null, swarm_models: [], specialists_run: [], findings: { inline: [], off_diff: [] } } }]);

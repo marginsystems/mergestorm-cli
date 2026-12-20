@@ -6,6 +6,8 @@ import type { MergeQueueEntryDto } from "./stack-dto.js";
 import { stackWatchBackgroundCommand } from "./stack-watch-obligation.js";
 import {
   pollStackWatch,
+  queueLanding,
+  unconfirmedLanding,
   StackWatchError,
   StackWatchTimeoutError,
   type StackWatchCursor,
@@ -143,18 +145,12 @@ export async function runStackWatch(
   let reportedKey: string | null = null;
 
   const confirmedLanding = async (envelope: StackWatchEnvelope): Promise<StackWatchEnvelope> => {
+    if (envelope.watch.reason === "landed") return { ...envelope, status: "landed" };
     if (envelope.watch.reason !== "not_found") return envelope;
     failures = 0;
     permanentFailures = 0;
     transientSince = null;
-    const unconfirmed = (failureMessage: string): StackWatchEnvelope => ({
-      ...envelope,
-      watch: {
-        ...envelope.watch,
-        reason: "landing_unconfirmed",
-        message: `The stack is gone, but its landed merge queue entry could not be read: ${failureMessage}. Landing is unconfirmed. Confirm a matching landed merge queue entry or that the actual land PR merged into its land target before reporting it landed. A layer PR merged into the owned trunk does not confirm landing. The watch is done; do not report it landed.`,
-      },
-    });
+    const unconfirmed = (message: string) => unconfirmedLanding(envelope, message);
     let entry: MergeQueueEntryDto | null = null;
     while (true) {
       if (now() >= deadline) return unconfirmed("The watch deadline was reached before landing confirmation");
@@ -188,8 +184,7 @@ export async function runStackWatch(
         return unconfirmed(failureMessage);
       }
     }
-    if (!entry || entry.landedPrNumbers.length === 0) return envelope;
-    return { ...envelope, watch: { ...envelope.watch, reason: "landed", message: `This stack is landed (merge queue landed #${entry.landedPrNumbers.join(", #")}). The watch is done; stop calling stack_wait for it.` } };
+    return queueLanding(envelope, entry);
   };
   const finished = async (seen: StackWatchEnvelope): Promise<StackWatchLoopResult> => {
     const envelope = await confirmedLanding(seen);

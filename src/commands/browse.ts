@@ -15,6 +15,7 @@ import { CommandError } from "../errors.js";
 import { ansi } from "../ui/ansi.js";
 import { humanSummary } from "../ui/human-summary.js";
 import {
+  coverageLabel,
   swarmLabel,
   toReviewJobEnvelope,
   type ReviewJobRow,
@@ -112,6 +113,8 @@ export function formatJobDetailLines(row: ReviewJobRow): string[] {
   lines.push(`  Job      ${e.job_id ?? "?"}`);
   lines.push(`  Status   ${e.status}`);
   if (e.verdict) lines.push(`  Verdict  ${ansi.bold(e.verdict)}`);
+  const files = coverageLabel(e);
+  if (files) lines.push(ansi.yellow(`  Files    ${files}`));
   if (e.thread) {
     const n = e.thread.job_number != null ? ` · #${e.thread.job_number}` : "";
     lines.push(`  Thread   ${e.thread.slug}${n}`);

@@ -642,6 +642,25 @@ async function captureReviewOutput(
   }
 }
 
+test("cmdReview prints how many files a partial review read and lists them in --json", async () => {
+  const f = await sharedReviewRepo();
+  const coverage = { total: 42, read: 40, partial: 0, unread: 2, partial_paths: [], unread_paths: ["a.ts", "b.ts"] };
+  const job = { status: "completed", verdict: "comment", summary: "ok", truncated: true, findings: { inline: [], off_diff: [], coverage } };
+  await runReviewInRepo(f, async () => {
+    mockReviewFetch([{ status: 202, body: { job_id: "job_partial", status: "queued" } }, { status: 200, body: job }]);
+    const pretty = await captureReviewOutput(() => cmdReview(["main"], { pollClock: virtualPollClock().pollClock }));
+    assert.equal(pretty.error, null);
+    assert.match(pretty.stdout.join("\n"), /Files: 40 of 42 read in full, 2 not read/);
+
+    mockReviewFetch([{ status: 202, body: { job_id: "job_partial", status: "queued" } }, { status: 200, body: job }]);
+    const json = await captureReviewOutput(() => cmdReview(["main", "--json"], { pollClock: virtualPollClock().pollClock }));
+    assert.equal(json.error, null);
+    const envelope = JSON.parse(json.stdout[0]!);
+    assert.equal(envelope.truncated, true);
+    assert.deepEqual(envelope.findings.coverage, coverage);
+  });
+});
+
 test("cmdReview --json prints one terminal envelope and progress only on stderr (#1286)", async () => {
   const f = await sharedReviewRepo();
   await runReviewInRepo(f, async () => {

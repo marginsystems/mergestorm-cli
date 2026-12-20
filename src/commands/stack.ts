@@ -85,6 +85,7 @@ import {
 } from "../stack-meta.js";
 import {
   pollStackWatch,
+  waitForStack,
   StackWatchError,
   StackWatchTimeoutError,
   type StackWatchEnvelope,
@@ -1712,10 +1713,10 @@ export async function cmdStackWait(
       ...stackWatchTextLines(envelope.watch),
     ].join("\n"));
   try {
-    print(await (deps.pollStackWatch ?? pollStackWatch)(cfg, stackId, {
+    print(await waitForStack(cfg, stackId, {
       timeoutMs: timeoutS * 1000,
       signal: deps.signal,
-    }));
+    }, deps));
   } catch (err) {
     if (err instanceof StackWatchError && err.lastEnvelope.status === "rate_limited") {
       print(err.lastEnvelope, err.retryAfterSeconds);

@@ -115,3 +115,24 @@ export function swarmLabel(
   const mode = envelope.swarm_mode === "normal" || envelope.swarm_mode === "max" ? "on" : envelope.swarm_mode;
   return mode || null;
 }
+
+type CoverageSource = { truncated?: boolean | null; findings?: ReviewFindings | null };
+
+const PARTIAL_WITHOUT_COUNTS = "some changed lines were not read";
+
+export function coverageLabel(source: CoverageSource): string | null {
+  const coverage = source.findings?.coverage;
+  if (!coverage) return source.truncated ? PARTIAL_WITHOUT_COUNTS : null;
+  if (coverage.partial + coverage.unread === 0) return null;
+  return [
+    `${coverage.read} of ${coverage.total} read in full`,
+    ...(coverage.partial > 0 ? [`${coverage.partial} read in part`] : []),
+    ...(coverage.unread > 0 ? [`${coverage.unread} not read`] : []),
+  ].join(", ");
+}
+
+export function partialReviewNote(source: CoverageSource): string | null {
+  if (coverageLabel(source) === null) return null;
+  const coverage = source.findings?.coverage;
+  return `partial review: ${coverage ? `${coverage.read} of ${coverage.total} files read in full` : PARTIAL_WITHOUT_COUNTS}`;
+}

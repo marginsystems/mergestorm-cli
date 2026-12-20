@@ -198,14 +198,15 @@ test("a watch that renders the server's verdict reports the same envelope as the
   }
 });
 
-test("every ended parity case reports waiting from the server's verdict and from the local rule", async () => {
+test("server and local verdicts report landed only for a merged stack", async () => {
   const ended = ["a landed stack", "a stack closed without landing", "an archived stack"];
   for (const name of ended) {
     const item = CASES.find((candidate) => candidate.name === name)!;
     const local = await watchOnce(item);
     const { envelope } = await watchOnceWithServerVerdict(item);
-    assert.equal(local.status, "waiting", name);
-    assert.equal(envelope.status, "waiting", name);
+    const expected = name === "a landed stack" ? "landed" : "waiting";
+    assert.equal(local.status, expected, name);
+    assert.equal(envelope.status, expected, name);
     assert.equal(envelope.watch.done, true, name);
   }
 });

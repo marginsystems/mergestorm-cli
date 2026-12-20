@@ -4,7 +4,7 @@ import type { ApiFetchInit, ApiFetchResult } from "./api.js";
 import type { MergeQueueBounceKind, StackDto, StackLayerDto, MergeQueueEntryDto, StackVerdict } from "./stack-dto.js";
 import { stackVerdict } from "./stack-verdict.js";
 import {
-  pollStackWatch, StackWatchError, StackWatchTimeoutError,
+  pollStackWatch, waitForStack, StackWatchError, StackWatchTimeoutError,
   STACK_WATCH_CLOSING_READ_RESERVE_MS, STACK_WATCH_DEADLINE_SNAPSHOT_TIMEOUT_MS, STACK_WATCH_ONE_SHOT_READ_TIMEOUT_MS,
   type PollStackWatchOptions, type StackWatchEnvelope,
 } from "./stack-watch.js";
@@ -1319,7 +1319,7 @@ test("a stack that lands mid-wait ends the wait with watch done instead of timin
     ? { status: 200, body: { stacks: [stack([layer({ state: "merged" })])] } }
     : undefined;
   const result = await pollStackWatch(cfg, "stack", h.options);
-  assert.equal(result.status, "waiting");
+  assert.equal(result.status, "landed");
   assert.deepEqual({ done: result.watch.done, reason: result.watch.reason }, { done: true, reason: "landed" });
 });
 
@@ -1972,4 +1972,29 @@ test("a resumed watch sends its cursor on the first enrich read and leaves out v
   } });
   assert.equal(h.calls[0]?.route, "/api/v1/stacks/enrich?stackId=stack&queue_stalled_seen=2026-01-01T00%3A02%3A00.000Z");
   assert.deepEqual(envelope.cursor, { stackId: "stack", enrolledHeadSha: NEXT, queueStalledSeenAt: "2026-01-01T00:02:00.000Z" });
+});
+
+test("a missing stack uses the remaining wait budget and propagates cancellation during confirmation", async () => {
+  const controller = new AbortController();
+  const h = harness();
+  h.state.respond = () => ({ status: 200, body: { stacks: [] } });
+  const opts = { ...h.options, timeoutMs: 1000, signal: controller.signal };
+  let budget = 0;
+  await assert.rejects(waitForStack(cfg, "stack", opts, {
+    readLanded: async (_, id, options) => {
+      budget = options?.timeoutMs ?? 0;
+      controller.abort();
+      return bounce({ stackId: id, state: "landed", landedPrNumbers: [210] });
+    },
+  }), { name: "AbortError" });
+  assert.ok(budget > 0 && budget <= 1000);
+});
+
+test("a vanished stack cannot be confirmed by a different stack or an unlanded entry", async () => {
+  const h = harness();
+  h.state.respond = () => ({ status: 200, body: { stacks: [] } });
+  for (const entry of [bounce({ landedPrNumbers: [210] }), bounce({ stackId: "other", state: "landed", landedPrNumbers: [210] })]) {
+    await assert.rejects(waitForStack(cfg, "stack", h.options, { readLanded: async () => entry }),
+      (err: unknown) => err instanceof StackWatchError && err.lastEnvelope.watch.reason === "not_found");
+  }
 });

@@ -243,11 +243,13 @@ test("a slice that read the stack once keeps the watch silent however its later 
 
 test("stack watch confirms a landing when the stack is gone but its merge queue entry landed", async () => {
   const { run, lines } = harness([envelope({ prNumber: 4119 }, "not_found")], {
-    readLanded: async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [4119] }) as never,
+    readLanded: async () => ({ stackId, state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [4119] }) as never,
   });
   const result = await run;
   assert.equal(result.outcome, "landed");
   assert.equal(result.exitCode, STACK_WATCH_EXIT.landed);
+  assert.equal(result.envelope?.status, "landed");
+  assert.equal(result.envelope?.assessment, "available");
   assert.match(lines[0]!, /merge queue landed #4119/);
   assert.equal(lines[1], `MS-WATCH LANDED stack=${stackId} reason=landed`);
 });
@@ -255,9 +257,9 @@ test("stack watch confirms a landing when the stack is gone but its merge queue 
 test("stack watch confirms a landed entry only when it names a landed PR, and names a failed confirmation", async () => {
   for (const [readLanded, expectedOutcome, expectedReason] of [
     [async () => null, "attention", "not_found"],
-    [async () => ({ state: "landed", finishedAt: "1969-12-31T23:00:00Z", landedPrNumbers: [12] }) as never, "landed", "landed"],
-    [async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [1] }) as never, "landed", "landed"],
-    [async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [], verifyHeadSha: headA }) as never, "attention", "not_found"],
+    [async () => ({ stackId, state: "landed", finishedAt: "1969-12-31T23:00:00Z", landedPrNumbers: [12] }) as never, "landed", "landed"],
+    [async () => ({ stackId, state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [1] }) as never, "landed", "landed"],
+    [async () => ({ stackId, state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [], verifyHeadSha: headA }) as never, "attention", "not_found"],
     [async () => { throw new Error("queue read failed"); }, "attention", "landing_unconfirmed"],
   ] as const) {
     const { run, lines } = harness([envelope({}, "not_found")], { readLanded });
@@ -278,7 +280,7 @@ for (const [scenario, enrolledHeadSha, verifyHeadSha] of [
   test(`stack watch confirms a landing within its first slice when ${scenario}`, async () => {
     const gone = envelope({ prNumber: null, headSha: null, cursor: { stackId, enrolledHeadSha } }, "not_found");
     const { run, lines } = harness([new StackWatchError("Stack not found or not owned by the current user", gone)], {
-      readLanded: async () => ({ state: "landed", finishedAt: "2026-12-12T13:02:13Z", landedPrNumbers: [4], verifyHeadSha }) as never,
+      readLanded: async () => ({ stackId, state: "landed", finishedAt: "2026-12-12T13:02:13Z", landedPrNumbers: [4], verifyHeadSha }) as never,
     });
     const result = await run;
     assert.equal(result.outcome, "landed");
@@ -292,7 +294,7 @@ test("stack watch confirms a landing by the land PR when it only saw a layer PR"
     new StackWatchTimeoutError(envelope({ prNumber: 77 })),
     envelope({ prNumber: null }, "not_found"),
   ], {
-    readLanded: async () => ({ state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [80], verifyHeadSha: headB }) as never,
+    readLanded: async () => ({ stackId, state: "landed", finishedAt: "2026-10-07T19:03:58Z", landedPrNumbers: [80], verifyHeadSha: headB }) as never,
   });
   const result = await run;
   assert.equal(result.outcome, "landed");
@@ -428,7 +430,7 @@ test("stack watch --json --until landed writes one JSON document for the landed 
   const { run, lines } = harness([attention("Conflict"), attention("CI failed"), done],
     { json: true, until: "landed", writeMarker: (line) => markers.push(line) });
   assert.equal((await run).exitCode, 0);
-  assert.deepEqual(JSON.parse(lines.join("\n")), done);
+  assert.deepEqual(JSON.parse(lines.join("\n")), { ...done, status: "landed" });
   assert.deepEqual(markers, [
     `MS-WATCH ATTENTION pr=12 head=${headA} blocker="Conflict" repair=none`,
     `MS-WATCH ATTENTION pr=12 head=${headA} blocker="CI failed" repair=none`,
@@ -538,7 +540,7 @@ for (const error of [new LandedQueueReadError(429, 75), new LandedQueueReadError
     const { run, sleeps, calls, lines } = harness([envelope({}, "not_found")], {
       readLanded: async () => {
         if (++reads === 1) throw error;
-        return { state: "landed", landedPrNumbers: [12] } as never;
+        return { stackId, state: "landed", landedPrNumbers: [12] } as never;
       },
     });
     assert.equal((await run).outcome, "landed");
@@ -621,7 +623,7 @@ for (const terminalAsError of [false, true]) {
         reads++;
         assert.equal(opts?.timeoutMs, reads === 1 ? 30_000 : 1_000);
         if (reads === 1) throw new LandedQueueReadError(503, 899);
-        return { state: "landed", landedPrNumbers: [12] } as never;
+        return { stackId, state: "landed", landedPrNumbers: [12] } as never;
       },
     });
     assert.equal((await run).outcome, "landed");
@@ -631,7 +633,7 @@ for (const terminalAsError of [false, true]) {
   });
 }
 
-for (const entry of [null, { state: "landed", landedPrNumbers: [], verifyHeadSha: headA }]) {
+for (const entry of [null, { stackId, state: "landed", landedPrNumbers: [], verifyHeadSha: headA }]) {
   test(`recovered landing confirmation rejects ${entry ? "an entry with no landed PR" : "a missing entry"}`, async () => {
     let reads = 0;
     const { run, lines } = harness([envelope({}, "not_found")], {
@@ -672,7 +674,7 @@ test("landing confirmation retries preserve the JSON terminal contract", async (
     writeMarker: (line) => markers.push(line),
     readLanded: async () => {
       if (++reads === 1) throw new LandedQueueReadError(429, 1);
-      return { state: "landed", landedPrNumbers: [12] } as never;
+      return { stackId, state: "landed", landedPrNumbers: [12] } as never;
     },
   });
   assert.equal((await run).outcome, "landed");
@@ -715,7 +717,7 @@ test("landing confirmation preserves matching evidence received at the deadline"
     readLanded: async (_cfg, _id, opts) => {
       assert.equal(opts?.timeoutMs, 1_000);
       clock = 1_000;
-      return { state: "landed", landedPrNumbers: [12] } as never;
+      return { stackId, state: "landed", landedPrNumbers: [12] } as never;
     },
   });
   const result = await run;

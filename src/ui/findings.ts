@@ -1,6 +1,16 @@
+export type ReviewCoverage = {
+  total: number;
+  read: number;
+  partial: number;
+  unread: number;
+  partial_paths: string[];
+  unread_paths: string[];
+};
+
 /** Shared review-job findings payload (API may send snake or camel for off-diff). */
 export type ReviewFindings = {
   specialists_run?: string[];
+  coverage?: ReviewCoverage | null;
   inline?: {
     path: string;
     line: number;

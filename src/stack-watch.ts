@@ -17,7 +17,7 @@ import {
   type StackWatchObligation,
 } from "./stack-watch-obligation.js";
 import { setTimeout as sleep } from "node:timers/promises";
-import { apiFetch, DEFAULT_API_TIMEOUT_MS, type ApiFetchResult } from "./api.js";
+import { apiFetch, DEFAULT_API_TIMEOUT_MS, readLandedQueueEntry, type ApiFetchResult } from "./api.js";
 import type { Config } from "./config.js";
 import {
   REVIEW_POLL_INTERVAL_MS,
@@ -49,7 +49,7 @@ export type StackWatchCursor = {
 
 export type StackWatchEnvelope = {
   schema: typeof STACK_WATCH_SCHEMA;
-  status: "attention" | "waiting" | "in_progress" | "rate_limited" | "failed";
+  status: "landed" | "attention" | "waiting" | "in_progress" | "rate_limited" | "failed";
   stackId: string;
   blocker: string | null;
   bounceKind: string | null;
@@ -139,6 +139,7 @@ export async function pollStackWatch(
   let readSnapshot = false;
   const seal = (snapshot: StackWatchSnapshot, retryAfterSeconds?: number): StackWatchEnvelope => ({
     ...snapshot,
+    status: terminal === "landed" ? "landed" : snapshot.status,
     watch: stackWatchObligation({
       stackId: id, terminal, cursor: snapshot.cursor, status: snapshot.status, retryAfterSeconds,
       attention: snapshot.status === "attention" && snapshot.blocker && snapshot.prNumber != null
@@ -273,4 +274,65 @@ export async function pollStackWatch(
     opts.onTick?.(seal(lastEnvelope));
   }
   throw timeout();
+}
+
+export function unconfirmedLanding(envelope: StackWatchEnvelope, failureMessage: string): StackWatchEnvelope {
+  return {
+    ...envelope,
+    watch: {
+      ...envelope.watch,
+      reason: "landing_unconfirmed",
+      message: `The stack is gone, but its landed merge queue entry could not be read: ${failureMessage}. Landing is unconfirmed. Confirm a matching landed merge queue entry or that the actual land PR merged into its land target before reporting it landed. A layer PR merged into the owned trunk does not confirm landing. The watch is done; do not report it landed.`,
+    },
+  };
+}
+
+export function queueLanding(envelope: StackWatchEnvelope, entry: MergeQueueEntryDto | null): StackWatchEnvelope {
+  if (entry?.state !== "landed" || typeof entry.stackId !== "string" ||
+    entry.stackId.trim().toLowerCase() !== envelope.stackId.trim().toLowerCase() ||
+    !Array.isArray(entry.landedPrNumbers) || !entry.landedPrNumbers.length ||
+    !entry.landedPrNumbers.every(n => Number.isSafeInteger(n) && n > 0)) return envelope;
+  return {
+    ...envelope, status: "landed", assessment: "available", blocker: null, bounceKind: null,
+    watch: {
+      ...stackWatchObligation({ stackId: envelope.stackId, terminal: "landed" }),
+      message: `This stack is landed (merge queue landed #${entry.landedPrNumbers.join(", #")}). The watch is done; stop calling stack_wait for it.`,
+    },
+  };
+}
+
+export type StackWaitDependencies = {
+  pollStackWatch?: typeof pollStackWatch;
+  readLanded?: typeof readLandedQueueEntry;
+};
+
+export async function waitForStack(
+  cfg: Config,
+  stackId: string,
+  opts: PollStackWatchOptions,
+  deps: StackWaitDependencies = {},
+): Promise<StackWatchEnvelope> {
+  const now = opts.now ?? Date.now;
+  const deadline = now() + (opts.timeoutMs ?? STACK_WATCH_DEFAULT_TIMEOUT_MS);
+  try {
+    return await (deps.pollStackWatch ?? pollStackWatch)(cfg, stackId, opts);
+  } catch (err) {
+    if (!(err instanceof StackWatchError) || err.lastEnvelope.watch?.reason !== "not_found") throw err;
+    const gone = err.lastEnvelope;
+    opts.signal?.throwIfAborted();
+    const timeoutMs = opts.timeoutMs === 0 ? STACK_WATCH_ONE_SHOT_READ_TIMEOUT_MS : Math.min(DEFAULT_API_TIMEOUT_MS, deadline - now());
+    if (timeoutMs <= 0) return unconfirmedLanding(gone, "The wait deadline was reached before landing confirmation");
+    let entry: MergeQueueEntryDto | null;
+    try {
+      entry = await (deps.readLanded ?? readLandedQueueEntry)(cfg, gone.stackId, { signal: opts.signal, timeoutMs });
+    } catch (error) {
+      opts.signal?.throwIfAborted();
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      return unconfirmedLanding(gone, error instanceof Error ? error.message : String(error));
+    }
+    opts.signal?.throwIfAborted();
+    const result = queueLanding(gone, entry);
+    if (result === gone) throw err;
+    return result;
+  }
 }
