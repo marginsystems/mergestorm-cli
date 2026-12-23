@@ -308,6 +308,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.89": [
     "run waits 30 minutes for a machine",
   ],
+  "0.3.90": [
+    "run says why it got no machine",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

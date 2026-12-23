@@ -415,6 +415,15 @@ test("without a machine the command does not run anywhere and the exit is 75", a
   const refused = start(box, root, command);
   assert.equal(await refused.done, 75);
   assert.match(refused.text.err, /not available on this account[\s\S]*the command did not run/);
+
+  box.intercept = (_call, res) => {
+    const message = "This account can have 2 Mergestorm machines at once, and every place is taken.";
+    res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify({ error: "too_many_boxes", message }));
+    return true;
+  };
+  const full = start(box, root, command);
+  assert.equal(await full.done, 75);
+  assert.match(full.text.err, /can have 2 Mergestorm machines at once.*mergestorm box list.*mergestorm box stop <id>[\s\S]*the command did not run/);
   assert.equal(existsSync(path.join(root, "ran-here")), false);
   assert.equal(box.runs.size, 0);
 });

@@ -66,3 +66,9 @@ test("a box that ends while it waits says why", async () => {
   const { start } = setup([box({}), box({ state: "ended", end_reason: "server_lost" })]);
   await assert.rejects(start(), /ended before it was ready \(server_lost\)/);
 });
+
+test("a box that ends for lack of minutes or at the spend cap says what to do", async () => {
+  const ending = (end_reason: string) => setup([box({ state: "ended", end_reason })]).start();
+  await assert.rejects(ending("balance"), /No Surge minutes left\. Buy minutes/);
+  await assert.rejects(ending("cap"), /spend cap is reached\. Raise it/);
+});

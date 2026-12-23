@@ -24,6 +24,12 @@ function waitingLine(box: Box): string {
   return box.waiting_for === "server" ? "a new machine is starting (about a minute)" : "waiting for a free machine";
 }
 
+function endedText(reason: string | null): string {
+  if (reason === "balance") return "No Surge minutes left. Buy minutes in Usage & Billing on mergestorm.ai.";
+  if (reason === "cap") return "The Surge spend cap is reached. Raise it in the Surge tab on mergestorm.ai.";
+  return `The box ended before it was ready${reason ? ` (${reason})` : ""}.`;
+}
+
 export async function getBox(options: GetBoxOptions): Promise<Box> {
   const { api, clock, signal } = options;
   const deadline = clock.now() + options.waitSeconds * 1000;
@@ -47,7 +53,7 @@ export async function getBox(options: GetBoxOptions): Promise<Box> {
     if (box.state === "waiting" && clock.now() - askedAt < 1000) await clock.sleep(1000, signal);
   }
   if (box.state === "ended") {
-    throw new NoBoxError(`The box ended before it was ready${box.end_reason ? ` (${box.end_reason})` : ""}.`);
+    throw new NoBoxError(endedText(box.end_reason));
   }
   return box;
 }

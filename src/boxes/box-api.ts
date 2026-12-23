@@ -56,7 +56,7 @@ export class BoxApiError extends Error {
   }
 
   get retryable(): boolean {
-    return this.status === 0 || RETRYABLE_STATUSES.has(this.status);
+    return this.code !== "too_many_boxes" && (this.status === 0 || RETRYABLE_STATUSES.has(this.status));
   }
 }
 
