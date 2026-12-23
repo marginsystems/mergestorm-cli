@@ -238,7 +238,7 @@ test("options are read before --, and everything after it is the command", () =>
     json: true,
   });
   const plain = parseRunArgs(["--", "npm test && echo ok"]);
-  assert.deepEqual([plain.command, plain.slots, plain.setup, plain.timeoutSeconds, plain.waitSeconds], ["npm test && echo ok", 2, null, 3600, 600]);
+  assert.deepEqual([plain.command, plain.slots, plain.setup, plain.timeoutSeconds, plain.waitSeconds], ["npm test && echo ok", 2, null, 3600, 1800]);
   assert.equal(parseRunArgs(["--no-setup", "--", "ls"]).setup, false);
   for (const args of [[], ["--"], ["npm", "test"], ["--size", "huge", "--", "ls"], ["--env", "A=b", "--", "ls"], ["--timeout", "0", "--", "ls"], ["--timeout", "1.5", "--", "ls"], ["--fetch", "--", "ls"], ["--nope", "--", "ls"], ["--setup", "a", "--no-setup", "--", "ls"]]) {
     assert.throws(() => parseRunArgs(args), (error: unknown) => error instanceof CommandError && error.exitCode === 2, args.join(" "));
@@ -547,4 +547,39 @@ test("the installed command passes on a real Ctrl-C and exits with the command's
   assert.equal(code, 5, err);
   assert.equal(out, "ready\ncleaning\n");
   assert.equal(err, "");
+});
+
+function runThatNeverHearsBack(root: string, api: string, flags: string[] = []) {
+  const script = `
+    import { cmdRun } from ${JSON.stringify(new URL("./run.ts", import.meta.url).href)};
+    const never = () => new Promise(() => {});
+    const box = { id: "box1", workspace_key: "k", label: "l", size: 2, state: "running", waiting_for: null, requested_at: "", end_reason: null };
+    const base = { request: async () => box, get: async () => box, state: async () => ({ snapshots: [], runs: [] }), sync: async () => {}, startRun: never, stopRun: never };
+    cmdRun(${JSON.stringify([...flags, "--", "true"])}, { loadConfig: async () => ({}), createApi: () => ({ ...base, ${api} }) }).catch((error) => {
+      process.exitCode = error.exitCode ?? 1;
+    });
+  `;
+  return spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script], { cwd: root, encoding: "utf8" });
+}
+
+test("a run whose process has nothing left to wait for exits with 75, never 0", (t) => {
+  const root = worktree(t, { "a.txt": "a" });
+  const waiting = runThatNeverHearsBack(root, `request: async () => ({ ...box, state: "waiting", waiting_for: "slot" }), get: never`);
+  assert.equal(waiting.status, 75, waiting.stderr);
+  assert.match(waiting.stderr, /waiting for a free machine\nmergestorm: this run stopped before it had a result\nmergestorm: the command did not run\n$/);
+
+  const started = runThatNeverHearsBack(root, "", ["--json"]);
+  assert.equal(started.status, 75, started.stderr);
+  assert.match(started.stderr, /mergestorm: the state of the command is unknown\n/);
+  const summary = JSON.parse(started.stderr.trim().split("\n").at(-1)!) as { exit_code: number; started: boolean };
+  assert.deepEqual([summary.exit_code, summary.started], [75, true]);
+});
+
+test("a finished run leaves no exit guard behind", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const before = process.listenerCount("beforeExit");
+  assert.equal(await start(box, root, ["--", "true"]).done, 0);
+  assert.equal(await start(box, root, ["--", "exit 3"]).done, 3);
+  assert.equal(process.listenerCount("beforeExit"), before);
 });

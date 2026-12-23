@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { PackStream, estimatedPackBytes, objectsToSend, snapshotsKnownHere } from "./pack.js";
 import { takeSnapshot } from "./snapshot.js";
 
@@ -75,4 +77,49 @@ test("a pack git cannot make fails instead of ending early", async (t) => {
     for await (const _part of stream);
   }, /git pack-objects failed/);
   assert.match(stream.failure?.message ?? "", /git pack-objects failed/);
+});
+
+function gitChildren(): string[] {
+  const listed = spawnSync("ps", ["-A", "-o", "ppid=,stat=,command="], { encoding: "utf8" }).stdout.split("\n");
+  return listed.filter((line) => {
+    const [parent, state] = line.trim().split(/\s+/);
+    return Number(parent) === process.pid && !state?.startsWith("Z") && line.includes("pack-objects");
+  });
+}
+
+async function noGitChildren(): Promise<void> {
+  for (let i = 0; i < 100 && gitChildren().length; i += 1) await sleep(50);
+  assert.deepEqual(gitChildren(), []);
+}
+
+test("closing a pack ends its git process when nobody reads the rest", async (t) => {
+  const root = repo(t);
+  writeFileSync(path.join(root, "noise.bin"), randomBytes(4_000_000));
+  git(root, ["add", "-A"]);
+  git(root, ["commit", "-qm", "first"]);
+  const snapshot = await takeSnapshot(root);
+  const objects = await objectsToSend({ root, commit: snapshot.commit, head: snapshot.head }, []);
+  const stream = new PackStream(root, objects);
+  const reading = stream[Symbol.asyncIterator]();
+  assert.equal((await reading.next()).done, false);
+  assert.equal(gitChildren().length, 1);
+  stream.close();
+  await noGitChildren();
+});
+
+test("closing a pack before its first read starts no git process, and closing a finished one is harmless", async (t) => {
+  const root = repo(t);
+  writeFileSync(path.join(root, "a.txt"), "a");
+  git(root, ["add", "-A"]);
+  git(root, ["commit", "-qm", "first"]);
+  const snapshot = await takeSnapshot(root);
+  const objects = await objectsToSend({ root, commit: snapshot.commit, head: snapshot.head }, []);
+  const unread = new PackStream(root, objects);
+  unread.close();
+  for await (const _ of unread) assert.fail("a closed pack gave data");
+  assert.deepEqual(gitChildren(), []);
+  const finished = new PackStream(root, objects);
+  for await (const part of finished) assert.ok(part.length);
+  finished.close();
+  assert.equal(finished.failure, null);
 });

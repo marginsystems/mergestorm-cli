@@ -305,6 +305,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.88": [
     "mergestorm run, in early access",
   ],
+  "0.3.89": [
+    "run waits 30 minutes for a machine",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

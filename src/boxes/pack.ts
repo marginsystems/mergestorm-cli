@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { runGit } from "./git-run.js";
 import type { BoxSnapshot } from "./box-api.js";
@@ -37,14 +37,24 @@ export async function estimatedPackBytes(root: string, objects: Buffer, signal?:
 export class PackStream {
   bytes = 0;
   failure: Error | null = null;
+  private git: ChildProcess | null = null;
+  private closed = false;
 
   constructor(
     private readonly root: string,
     private readonly objects: Buffer,
   ) {}
 
+  close(): void {
+    this.closed = true;
+    this.git?.kill();
+    this.git?.stdout?.destroy();
+  }
+
   async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
+    if (this.closed) return;
     const child = spawn("git", ["pack-objects", "--stdout", "--delta-base-offset", "-q"], { cwd: this.root, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    this.git = child;
     const errors: Buffer[] = [];
     let spawnError: Error | null = null;
     child.on("error", (error) => {

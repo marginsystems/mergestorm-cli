@@ -30,6 +30,7 @@ async function sendPack(options: SyncOptions, have: string[], sent: { bytes: num
       } catch (error) {
         throw pack.failure ?? error;
       } finally {
+        pack.close();
         sent.bytes += pack.bytes;
       }
     },

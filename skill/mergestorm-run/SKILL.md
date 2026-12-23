@@ -35,7 +35,8 @@ mergestorm run --env API_TOKEN -- npm run test:integration
 ```
 
 - Call it from the folder where you would run the command. Quote the whole command when it holds `&&`, `|`, `>` or a variable.
-- The first run can wait a minute or more for a machine and installs the dependencies itself. Give the call your longest tool timeout, or run it in the background when your host wakes you at the end. Later runs start in seconds.
+- A run waits up to 30 minutes for a machine when all of them are in use. Run it in the background when your host wakes you at the end, and go on with other work. When your host cannot do that, give the call your longest tool timeout and pass a `--wait` that is shorter than it.
+- The first run on a machine installs the dependencies itself. Later runs start in seconds.
 - Do not pipe its output outside the quotes (`| tail`): the pipe hides the exit code.
 - What the command writes stays on the machine. Pass `--fetch '<pattern>'` for files you or the user need here, such as `dist/**`, a coverage report or screenshots. `**` crosses folders.
 - The machine has no graphics card. For a WebGL page, make the code that launches Chromium add `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist` when `process.env.MERGESTORM_BOX === "1"`, which is about 3 times faster there. Keep that check in the launch code: a browser on the user's computer must not get these flags. If the page then has no WebGL, run it without them.
@@ -63,6 +64,6 @@ A command can exit with 75 or 124 by itself, so the lines that start with `merge
 Exit 75 with "the command did not run", or a `mergestorm` that is missing or has no `run` command, says nothing about the code. Then:
 
 1. Run the same command here now, as you would without this skill. Do not try the machine a second time first.
-2. Start with the machine again the next time you need a heavy command, also when it is the same one after a fix: `mergestorm run --wait 60 -- <command>`. Stop trying for the rest of the session only when machines are not available on this account or `run` does not exist.
+2. Start with the machine again the next time you need a heavy command, also when it is the same one after a fix: `mergestorm run -- <command>`. Stop trying for the rest of the session only when machines are not available on this account or `run` does not exist.
 
 In your last message, tell the user in one line which commands ran on their computer and why.

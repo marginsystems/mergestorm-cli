@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { BoxApiError, type BoxApi, type BoxSnapshot } from "./box-api.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Config } from "../config.js";
+import { BoxApiError, createBoxApi, type BoxApi, type BoxSnapshot } from "./box-api.js";
+import { systemClock } from "./retry.js";
 import { takeSnapshot, type Snapshot } from "./snapshot.js";
 import { syncSource } from "./sync.js";
 
@@ -74,4 +80,28 @@ test("a pack lost on the way is made and sent again", async (t) => {
   const { packs, sync } = setup([], [new BoxApiError("lost", { status: 0 })]);
   await sync(second);
   assert.deepEqual(packs, [6, 6]);
+});
+
+test("a real upload that the server refuses before reading it leaves no git process behind", async (t) => {
+  const [{ root }] = await twoSnapshots(t);
+  writeFileSync(path.join(root, "noise.bin"), randomBytes(12_000_000));
+  const source = await takeSnapshot(root);
+  const server = createServer((req, res) => {
+    if (req.method === "POST") res.writeHead(400, { "content-type": "application/json" }).end('{"error":"refused"}');
+    else res.writeHead(200, { "content-type": "application/json" }).end('{"snapshots":[],"runs":[]}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const { port } = server.address() as AddressInfo;
+  const api = createBoxApi({ apiBase: `http://127.0.0.1:${port}`, apiKey: "test-key" } as Config);
+  await assert.rejects(syncSource({ api, boxId: "b", source, clock: systemClock, say: () => {} }));
+  const left = () =>
+    spawnSync("ps", ["-A", "-o", "ppid=,stat=,command="], { encoding: "utf8" })
+      .stdout.split("\n")
+      .filter((line) => new RegExp(`^\\s*${process.pid}\\s+[^Z\\s]\\S*\\s.*pack-objects`).test(line));
+  for (let i = 0; i < 100 && left().length; i += 1) await sleep(50);
+  assert.deepEqual(left(), []);
 });

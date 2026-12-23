@@ -18,7 +18,7 @@ export const RUN_USAGE = [
   "mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer",
   "  Sends the worktree as it is now, uncommitted changes included; ignored files stay here, and a secret file (.env, a private key) goes only as HEAD has it",
   "  Prints the command's output as it arrives and exits with its exit code; one machine per worktree, kept warm between runs",
-  "  [--size large|full] 4 or 8 vCPU (default large)  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 600)",
+  "  [--size large|full] 4 or 8 vCPU (default large)  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 1800)",
   "  [--setup <command>] replaces the automatic dependency install, [--no-setup] skips it",
   "  [--env NAME]… passes this variable's local value",
   "  [--fetch <pattern>]… brings back files the command wrote, relative to this folder; * ? and ** (dist/**)",
@@ -47,7 +47,7 @@ export type RunOptions = {
 export type ParsedRunArgs = RunOptions & { help: boolean; json: boolean };
 
 export function runOptions(command: string): RunOptions {
-  return { command, slots: BOX_SIZES.large, sizeGiven: false, setup: null, env: [], timeoutSeconds: 3600, waitSeconds: 600, fetch: [] };
+  return { command, slots: BOX_SIZES.large, sizeGiven: false, setup: null, env: [], timeoutSeconds: 3600, waitSeconds: 1800, fetch: [] };
 }
 
 function isBoxSize(name: string): name is keyof typeof BOX_SIZES {
@@ -393,6 +393,13 @@ export async function runOnBox(options: RunOptions, deps: RunOnBoxDeps): Promise
   }
 }
 
+function sayUnfinished(progress: RunProgress, say: (line: string) => void): void {
+  progress.failure = "this run stopped before it had a result";
+  say(progress.failure);
+  if (progress.commandExit !== null) say(`the command itself exited with ${progress.commandExit}; exiting with ${NO_BOX_RESULT_EXIT} because not every file came back`);
+  else say(progress.started ? "the state of the command is unknown" : "the command did not run");
+}
+
 export async function cmdRun(args: string[], deps: RunDeps = {}): Promise<void> {
   const parsed = parseRunArgs(args);
   if (parsed.help) {
@@ -402,6 +409,13 @@ export async function cmdRun(args: string[], deps: RunDeps = {}): Promise<void> 
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const progress = newRunProgress();
+  const say = (line: string) => void stderr.write(`mergestorm: ${plainServerText(line)}\n`);
+  const drained = () => {
+    sayUnfinished(progress, say);
+    if (parsed.json) stderr.write(`${summaryLine(progress, NO_BOX_RESULT_EXIT)}\n`);
+    process.exitCode = NO_BOX_RESULT_EXIT;
+  };
+  process.once("beforeExit", drained);
   const { exitCode, abandoned } = await runOnBox(parsed, {
     ...deps,
     cwd: deps.cwd ?? process.cwd(),
@@ -410,8 +424,8 @@ export async function cmdRun(args: string[], deps: RunDeps = {}): Promise<void> 
     stdout,
     stderr,
     progress,
-    say: (line) => void stderr.write(`mergestorm: ${plainServerText(line)}\n`),
-  });
+    say,
+  }).finally(() => process.off("beforeExit", drained));
   try {
     if (parsed.json) stderr.write(`${summaryLine(progress, exitCode)}\n`);
     if (exitCode !== 0) throw new CommandError(`exit ${exitCode}`, exitCode, undefined, { alreadyPrinted: true });

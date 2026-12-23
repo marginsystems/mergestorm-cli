@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.88`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.89`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.88                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.89                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.88: mergestorm run, in early access                │
+│       ▀       New in v0.3.89: run waits 30 minutes for a machine             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -288,7 +288,7 @@ mergestorm box stop                                  # end this worktree's machi
 
 - **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Ignored files are never sent. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
 - **Where it runs.** Each worktree has its own box, which stays warm between runs, so installed dependencies and build output are still there. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
-- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 600). `--env NAME` passes the local value of one variable and can be repeated.
+- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
 - **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
 - **Stopping.** The first Ctrl-C (or SIGTERM) stops the command and keeps printing until it ends. A second one kills it and exits at once.
 - **`--json`** prints a summary (`box_id`, `exit_code`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. stdout stays the command's own.
