@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { findWorktree, takeSnapshot } from "./snapshot.js";
+
+process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function put(root: string, file: string, content: string): void {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), content);
+}
+
+function emptyRepo(t: TestContext): string {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mg-snap-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  git(root, "init", "-q", "-b", "main");
+  return root;
+}
+
+function repo(t: TestContext, files: Record<string, string>): string {
+  const root = emptyRepo(t);
+  for (const [file, content] of Object.entries(files)) put(root, file, content);
+  git(root, "add", "-A", "-f");
+  git(root, "commit", "-qm", "first");
+  return root;
+}
+
+function tree(root: string, commit: string): Record<string, string> {
+  const entries = git(root, "ls-tree", "-r", "-z", commit).split("\0").filter(Boolean);
+  return Object.fromEntries(entries.map((entry) => [entry.slice(entry.indexOf("\t") + 1), entry.slice(0, 6)]));
+}
+
+test("a snapshot holds the working tree and leaves the index and the files alone", async (t) => {
+  const root = repo(t, { ".gitignore": "dist/\n", "keep.txt": "keep", "change.txt": "old", "gone.txt": "gone", "old-name.txt": "a long enough line to rename", "tool.sh": "#!/bin/sh\n" });
+  put(root, "change.txt", "staged");
+  git(root, "add", "change.txt");
+  put(root, "change.txt", "newer");
+  put(root, "new dir/untracked ü.txt", "new");
+  put(root, "dist/out.js", "built");
+  rmSync(path.join(root, "gone.txt"));
+  renameSync(path.join(root, "old-name.txt"), path.join(root, "new-name.txt"));
+  chmodSync(path.join(root, "tool.sh"), 0o755);
+  symlinkSync("keep.txt", path.join(root, "link"));
+  const index = readFileSync(path.join(root, ".git/index"));
+  const status = git(root, "status", "--porcelain");
+
+  const snapshot = await takeSnapshot(root);
+
+  assert.deepEqual(tree(root, snapshot.commit), {
+    ".gitignore": "100644",
+    "change.txt": "100644",
+    "keep.txt": "100644",
+    link: "120000",
+    "new dir/untracked ü.txt": "100644",
+    "new-name.txt": "100644",
+    "tool.sh": "100755",
+  });
+  assert.equal(git(root, "show", `${snapshot.commit}:change.txt`), "newer");
+  assert.equal(git(root, "rev-parse", `${snapshot.commit}^`).trim(), snapshot.head);
+  assert.deepEqual(readFileSync(path.join(root, ".git/index")), index);
+  assert.equal(git(root, "status", "--porcelain"), status);
+});
+
+test("the same content gives the same commit, other content another one", async (t) => {
+  const root = repo(t, { "a.txt": "a" });
+  const first = await takeSnapshot(root);
+  assert.equal((await takeSnapshot(root)).commit, first.commit);
+  put(root, "a.txt", "b");
+  assert.notEqual((await takeSnapshot(root)).commit, first.commit);
+});
+
+test("a same-size edit in the second the index was written is not missed", async (t) => {
+  const root = repo(t, { "a.txt": "one" });
+  git(root, "config", "core.trustctime", "false");
+  const second = Math.floor(Date.now() / 1000) - 5;
+  utimesSync(path.join(root, "a.txt"), second, second);
+  git(root, "update-index", "--refresh");
+  utimesSync(path.join(root, ".git/index"), second, second);
+  put(root, "a.txt", "two");
+  utimesSync(path.join(root, "a.txt"), second, second);
+  assert.equal(statSync(path.join(root, "a.txt")).size, 3);
+  assert.equal(git(root, "show", `${(await takeSnapshot(root)).commit}:a.txt`), "two");
+});
+
+test("a secret goes only as HEAD has it", async (t) => {
+  const root = repo(t, { ".env": "HEAD=1", "api/.env.local": "HEAD=2", ".env.test": "HEAD=3", "same.pem": "same", ".env.example": "A=" });
+  put(root, ".env", "LOCAL_SECRET=1");
+  git(root, "add", ".env");
+  rmSync(path.join(root, "api/.env.local"));
+  put(root, "keys/id_rsa", "LOCAL_KEY");
+  put(root, ".env.example", "A=\nB=");
+  renameSync(path.join(root, ".env.test"), path.join(root, ".env.moved"));
+
+  const snapshot = await takeSnapshot(root);
+
+  assert.deepEqual(snapshot.withheld, [
+    { path: ".env", reason: "head_version" },
+    { path: ".env.moved", reason: "left_out" },
+    { path: "keys/id_rsa", reason: "left_out" },
+  ]);
+  assert.deepEqual(Object.keys(tree(root, snapshot.commit)), [".env", ".env.example", "same.pem"]);
+  assert.equal(git(root, "show", `${snapshot.commit}:.env`), "HEAD=1");
+  assert.equal(git(root, "show", `${snapshot.commit}:.env.example`), "A=\nB=");
+  const sent = git(root, "rev-list", "--objects", `${snapshot.commit}^{tree}`);
+  assert.doesNotMatch(sent, new RegExp(git(root, "hash-object", ".env").trim()));
+});
+
+test("a secret swapped for a symlink keeps its HEAD version", async (t) => {
+  const root = repo(t, { ".env": "HEAD=1" });
+  rmSync(path.join(root, ".env"));
+  symlinkSync("/etc/hosts", path.join(root, ".env"));
+  const snapshot = await takeSnapshot(root);
+  assert.deepEqual(tree(root, snapshot.commit), { ".env": "100644" });
+  assert.deepEqual(snapshot.withheld, [{ path: ".env", reason: "head_version" }]);
+});
+
+test("submodules and LFS files are named", async (t) => {
+  const root = repo(t, { ".gitattributes": "*.bin filter=lfs\n", "big.bin": "version https://git-lfs.github.com/spec/v1\n", "a.txt": "a" });
+  put(root, "nested/x.txt", "x");
+  git(path.join(root, "nested"), "init", "-q");
+  git(path.join(root, "nested"), "add", "-A");
+  git(path.join(root, "nested"), "commit", "-qm", "nested");
+  const snapshot = await takeSnapshot(root);
+  assert.deepEqual(snapshot.submodules, ["nested"]);
+  assert.deepEqual(snapshot.lfsFiles, ["big.bin"]);
+});
+
+test("a linked worktree and a subfolder are found, and a missing index is rebuilt", async (t) => {
+  const root = repo(t, { "app/src/a.txt": "a" });
+  const parent = realpathSync(mkdtempSync(path.join(tmpdir(), "mg-snap-wt-")));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const linked = path.join(parent, "linked");
+  git(root, "worktree", "add", "-q", "-b", "other", linked);
+  put(linked, "app/b.txt", "b");
+  assert.deepEqual(await findWorktree(path.join(linked, "app/src")), { root: linked, prefix: "app/src" });
+  assert.deepEqual(await findWorktree(linked), { root: linked, prefix: "" });
+  assert.deepEqual(Object.keys(tree(root, (await takeSnapshot(linked)).commit)), ["app/b.txt", "app/src/a.txt"]);
+
+  rmSync(path.join(root, ".git/index"));
+  assert.deepEqual(Object.keys(tree(root, (await takeSnapshot(root)).commit)), ["app/src/a.txt"]);
+});
+
+test("a repository without commits and a plain folder are refused in words", async (t) => {
+  const root = emptyRepo(t);
+  await assert.rejects(takeSnapshot(root), /no commits yet/);
+  const plain = mkdtempSync(path.join(tmpdir(), "mg-plain-"));
+  t.after(() => rmSync(plain, { recursive: true, force: true }));
+  await assert.rejects(findWorktree(plain), /not inside a git worktree/);
+});

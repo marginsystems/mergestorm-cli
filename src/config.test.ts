@@ -240,6 +240,7 @@ test("splitAccountFlag lifts --account out of any argv position", () => {
   assert.deepEqual(splitAccountFlag(["--account", "b", "whoami", "--json"]), { account: "b", args: ["whoami", "--json"] });
   assert.deepEqual(splitAccountFlag(["stack", "submit", "--account=c"]), { account: "c", args: ["stack", "submit"] });
   assert.deepEqual(splitAccountFlag(["review", "main"]), { args: ["review", "main"] });
+  assert.deepEqual(splitAccountFlag(["--account", "b", "run", "--", "aws", "--account", "c"]), { account: "b", args: ["run", "--", "aws", "--account", "c"] });
   for (const argv of [["whoami", "--account"], ["--account", "--json"], ["--account="]]) {
     assert.throws(() => splitAccountFlag(argv), (err: unknown) => err instanceof CommandError && /--account needs an account name/.test(err.message));
   }

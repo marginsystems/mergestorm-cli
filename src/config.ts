@@ -297,6 +297,10 @@ export function splitAccountFlag(args: readonly string[]): { account?: string; a
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
     let value: string | undefined;
+    if (arg === "--") {
+      rest.push(...args.slice(i));
+      break;
+    }
     if (arg === "--account") {
       value = args[i + 1];
       if (value === undefined || value.startsWith("-")) value = "";

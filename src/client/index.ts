@@ -294,3 +294,16 @@ export {
   type WebSearchInput,
   type WebText,
 } from "../web-api.js";
+
+export { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
+export { worktreeBox } from "../commands/box.js";
+export {
+  BOX_SIZES,
+  boxFailureText,
+  newRunProgress,
+  runOnBox,
+  runOptions,
+  type RunOnBoxResult,
+  type RunOptions,
+  type RunProgress,
+} from "../commands/run.js";

@@ -992,7 +992,7 @@ test("a bounce or a recorded Auto land off reason is attention only while it sti
     { label: "ci_timeout with pending checks and Auto land off", entries: [timeoutBounce()],
       stack: stack([layer({ ciStatus: "pending", checks: pending })], { autoEnqueueWhenReady: false, autoLandOff: offAt("bounced", "bounce") }),
       bounceKind: "ci_timeout", notSteps: [/nothing needs a change/] },
-    ...([["cancelled", "its merge queue entry was cancelled"], ["watcher", "Mergestorm found nothing it could land"]] as const).map(([reason, why]): BlockerRow => ({
+    ...([["cancelled", "its merge queue entry was cancelled"], ["watcher", "Mergestorm found nothing it could land, or the account that owns the stack has no write access to the repository on GitHub"]] as const).map(([reason, why]): BlockerRow => ({
       label: `switched off: ${reason}`, stack: offStack(reason), check: noIssues,
       attention: { prNumber: 42, headSha: HEAD, blocker: `Auto land switched off: ${why}`, bounceKind: null },
       repair: "auto_land_switched_off",

@@ -677,7 +677,7 @@ function disarmingBounce(stack: StackDto, queue: MergeQueueEntryDto[]): MergeQue
 const AUTO_LAND_SWITCHED_OFF_PREFIX = "Auto land switched off: ";
 const AUTO_LAND_SWITCHED_OFF_BY: Partial<Record<AutoLandOffReason, string>> = {
   cancelled: "its merge queue entry was cancelled",
-  watcher: "Mergestorm found nothing it could land",
+  watcher: "Mergestorm found nothing it could land, or the account that owns the stack has no write access to the repository on GitHub",
 };
 
 function switchedOffByAnotherActor(stack: StackDto): AutoLandOffReason | undefined {

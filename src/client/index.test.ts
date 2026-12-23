@@ -17,6 +17,8 @@ test("mergestorm/client exports machine helpers and not TUI renderers", () => {
   assert.equal(typeof client.toReviewJobEnvelope, "function");
   assert.equal(typeof client.parseRetryAfterSeconds, "function");
   assert.equal(typeof client.transientRetryWaitMs, "function");
+  assert.equal(typeof client.runOnBox, "function");
+  assert.equal(typeof client.createBoxApi, "function");
   assert.equal(client.REVIEW_EXIT.rate_limited, 7);
   assert.equal("renderFindings" in client, false);
   assert.equal("printWordmark" in client, false);

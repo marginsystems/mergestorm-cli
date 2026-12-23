@@ -9,36 +9,49 @@ import { present } from "../ui/present.js";
 export const SKILL_NAME = "mergestorm-review";
 export const PR_LOOP_SKILL_NAME = "mergestorm-pr-loop";
 export const BOUNCE_WATCH_SKILL_NAME = "mergestorm-bounce-watch";
-export const SKILL_NAMES = [SKILL_NAME, PR_LOOP_SKILL_NAME, BOUNCE_WATCH_SKILL_NAME] as const;
+export const RUN_SKILL_NAME = "mergestorm-run";
+export const DEFAULT_SKILL_NAMES = [SKILL_NAME, PR_LOOP_SKILL_NAME, BOUNCE_WATCH_SKILL_NAME] as const;
+export const SKILL_NAMES = [...DEFAULT_SKILL_NAMES, RUN_SKILL_NAME] as const;
 
 export type SkillName = (typeof SKILL_NAMES)[number];
 
 export const SKILL_USAGE = `usage:
-  mergestorm skill install --claude|--cursor|--agents [--json]
+  mergestorm skill install [name ...] --claude|--cursor|--agents [--json]
 
-  Copies ${SKILL_NAMES.join(", ")} into this repo (git toplevel, else cwd):
+  Copies the named skills into this repo (git toplevel, else cwd). Without a name:
+    ${DEFAULT_SKILL_NAMES.join(", ")}
+  By name only, for accounts with Mergestorm machines:
+    ${RUN_SKILL_NAME}
+
+  Targets:
     --claude  .claude/skills/<name>/SKILL.md
     --cursor  .cursor/skills/<name>/SKILL.md
     --agents  .agents/skills/<name>/SKILL.md
-  Pass multiple flags to write multiple trees. Overwrites existing copies.`;
+  Pass more than one target to write more than one tree. Overwrites existing copies.`;
 
 export type SkillTarget = "claude" | "cursor" | "agents";
 
 export type SkillInstallRequest = {
   help: boolean;
   json: boolean;
+  names: SkillName[];
   targets: SkillTarget[];
 };
+
+function isSkillName(value: string): value is SkillName {
+  return SKILL_NAMES.some((name) => name === value);
+}
 
 export function parseSkillArgs(args: string[]): SkillInstallRequest {
   const [sub, ...rest] = args;
   if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
-    return { help: true, json: false, targets: [] };
+    return { help: true, json: false, names: [], targets: [] };
   }
   if (sub !== "install") {
     throw new CommandError(`${SKILL_USAGE}\nunknown skill subcommand: ${sub}`, 1, "usage");
   }
   let json = false;
+  const names: SkillName[] = [];
   const targets: SkillTarget[] = [];
   for (const arg of rest) {
     if (arg === "--json") {
@@ -58,9 +71,13 @@ export function parseSkillArgs(args: string[]): SkillInstallRequest {
       continue;
     }
     if (arg === "-h" || arg === "--help" || arg === "help") {
-      return { help: true, json: false, targets: [] };
+      return { help: true, json: false, names: [], targets: [] };
     }
-    throw new CommandError(`${SKILL_USAGE}\nunknown flag: ${arg}`, 1, "usage");
+    if (arg.startsWith("-")) throw new CommandError(`${SKILL_USAGE}\nunknown flag: ${arg}`, 1, "usage");
+    if (!isSkillName(arg)) {
+      throw new CommandError(`${SKILL_USAGE}\nunknown skill: ${arg} (one of ${SKILL_NAMES.join(", ")})`, 1, "usage");
+    }
+    if (!names.includes(arg)) names.push(arg);
   }
   if (targets.length === 0) {
     throw new CommandError(
@@ -69,7 +86,7 @@ export function parseSkillArgs(args: string[]): SkillInstallRequest {
       "usage",
     );
   }
-  return { help: false, json, targets };
+  return { help: false, json, names: names.length ? names : [...DEFAULT_SKILL_NAMES], targets };
 }
 
 /** Prefer the git repo root so `mg skill install` from a subdir still lands in-project. */
@@ -171,7 +188,7 @@ export async function cmdSkill(
   const root = skillInstallRoot(opts.cwd);
   const sources: Record<string, string> = {};
   const written: string[] = [];
-  for (const name of SKILL_NAMES) {
+  for (const name of req.names) {
     const source = resolveBundledSkillPath(undefined, name);
     sources[name] = source;
     const destinations = req.targets.map((t) => skillDestination(root, t, name));
@@ -180,12 +197,12 @@ export async function cmdSkill(
   if (req.json) {
     await present(
       "Skill",
-      JSON.stringify({ names: SKILL_NAMES, sources, written }, null, 2).split("\n"),
+      JSON.stringify({ names: req.names, sources, written }, null, 2).split("\n"),
     );
     return;
   }
   await present("Skill", [
-    `  Installed ${SKILL_NAMES.join(" and ")}`,
+    `  Installed ${req.names.join(" and ")}`,
     ...written.map((dest) => `  ${dest}`),
   ]);
 }

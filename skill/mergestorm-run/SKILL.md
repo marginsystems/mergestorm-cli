@@ -1,0 +1,68 @@
+---
+name: mergestorm-run
+description: Load this at the start of every task that changes code or runs checks on the user's computer, and before the first test run, build, typecheck, repository-wide lint or headless browser test, also when nobody asked for one and you only check your own change or tests you just wrote. These commands go to a Mergestorm machine with `mergestorm run -- <command>`, which keeps the user's computer free.
+---
+
+# Mergestorm run
+
+`mergestorm run -- <command>` runs a command on a Mergestorm machine. It sends this worktree as it is now, uncommitted changes included, prints the output as it arrives and passes on the command's exit code. It uses 75 and 124 for its own outcomes too (see "Exit codes"). You keep reading and editing files here.
+
+## Which commands
+
+Send every one of these, however small it looks and every time you run it again:
+
+- tests: the whole suite, one package or one file
+- builds, typechecks, lint over a whole package or repository
+- headless browser tests (Playwright, Cypress, Puppeteer)
+
+Run these here, as usual:
+
+- git, `gh`, reading and searching files, quick one-line scripts
+- dev servers and anything the user opens or that must keep running
+- anything that needs the user's signed-in browser, their keychain or a device
+- Xcode, iOS simulators and other macOS tools
+- commands whose purpose is to change files in the worktree: installs, formatters, `lint --fix`, code generation, snapshot updates
+
+Run everything here when you are not on the user's own computer: in CI, in a cloud session, or when `MERGESTORM_BOX` is set.
+
+## How to call it
+
+```bash
+mergestorm run -- npm test
+mergestorm run -- "npm run build && npm test"
+mergestorm run --fetch 'dist/**' -- npm run build
+mergestorm run --env API_TOKEN -- npm run test:integration
+```
+
+- Call it from the folder where you would run the command. Quote the whole command when it holds `&&`, `|`, `>` or a variable.
+- The first run can wait a minute or more for a machine and installs the dependencies itself. Give the call your longest tool timeout, or run it in the background when your host wakes you at the end. Later runs start in seconds.
+- Do not pipe its output outside the quotes (`| tail`): the pipe hides the exit code.
+- What the command writes stays on the machine. Pass `--fetch '<pattern>'` for files you or the user need here, such as `dist/**`, a coverage report or screenshots. `**` crosses folders.
+- The machine has no graphics card. For a WebGL page, make the code that launches Chromium add `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist` when `process.env.MERGESTORM_BOX === "1"`, which is about 3 times faster there. Keep that check in the launch code: a browser on the user's computer must not get these flags. If the page then has no WebGL, run it without them.
+- Ignored files and secrets such as `.env` are not sent. When a test needs ignored build output, build it in the same command: `mergestorm run -- "npm run build && npm test"`. Pass a needed variable by name with `--env NAME`.
+
+## Exit codes
+
+| Exit | Meaning | What to do |
+|------|---------|------------|
+| 0 | It passed | Go on |
+| 75 | No result from the machine, or a fetched file is missing | Read the `mergestorm:` lines |
+| 124 | It reached `--timeout` (default 3600 seconds) | Treat it as a hang, or pass a longer `--timeout` |
+| any other | The command itself failed (128 or more: a signal ended it) | Read the output and fix it, then run it the same way again |
+
+A command can exit with 75 or 124 by itself, so the lines that start with `mergestorm:` at the end of the output decide:
+
+- "the command did not run": see "When there is no machine".
+- "the state of the command is unknown": the box was lost. Run it once more with `mergestorm run`. If it is lost again, run it here.
+- "the command itself exited with 0": it passed and only files are missing. Do not run it again. Ask for them with `mergestorm run --fetch '<pattern>' -- true`.
+- "the command reached its time limit": the 124 is the timeout.
+- None of these: it is the command's own failure.
+
+## When there is no machine
+
+Exit 75 with "the command did not run", or a `mergestorm` that is missing or has no `run` command, says nothing about the code. Then:
+
+1. Run the same command here now, as you would without this skill. Do not try the machine a second time first.
+2. Start with the machine again the next time you need a heavy command, also when it is the same one after a fix: `mergestorm run --wait 60 -- <command>`. Stop trying for the rest of the session only when machines are not available on this account or `run` does not exist.
+
+In your last message, tell the user in one line which commands ran on their computer and why.

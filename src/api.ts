@@ -6,6 +6,7 @@ import {
 import {
   CommandError,
   REVIEW_EXIT,
+  invalidKeyError,
   rateLimitedMessage,
   type CommandErrorCode,
   plainServerText,
@@ -195,11 +196,7 @@ export async function apiFetch(
     // keep text
   }
   if (res.status === 401) {
-    throw new CommandError(
-      "API key invalid or revoked. Run `mergestorm login` (agents: `mergestorm login --start`, then `--finish`).",
-      1,
-      "auth_invalid",
-    );
+    throw invalidKeyError();
   }
   const retryAfterSeconds = parseRetryAfterSeconds({
     header: res.headers.get("retry-after"),

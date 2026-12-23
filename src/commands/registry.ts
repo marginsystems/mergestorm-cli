@@ -3,6 +3,7 @@ import { CommandError } from "../errors.js";
 import { MEMORY_WRITE_KINDS } from "../memory-api.js";
 import type { CommandSpec } from "../ui/prompt.js";
 import { cmdAccount } from "./account.js";
+import { BOX_USAGE, cmdBox } from "./box.js";
 import { cmdBranches, cmdChain } from "./branches.js";
 import { canBrowse, openTabsBrowser } from "./browse.js";
 import { cmdCredits } from "./credits.js";
@@ -15,6 +16,7 @@ import { cmdMemory } from "./memory.js";
 import { cmdQueue } from "./queue.js";
 import { cmdPr } from "./pr.js";
 import { cmdReview } from "./review.js";
+import { RUN_USAGE, cmdRun } from "./run.js";
 import { cmdSettings } from "./settings.js";
 import { cmdSkill } from "./skill.js";
 import { cmdStack } from "./stack.js";
@@ -101,6 +103,25 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
         return;
       }
       await cmdReview(args);
+    },
+  },
+  {
+    name: "run",
+    summary: "Run a heavy command on a Mergestorm machine",
+    usage: RUN_USAGE,
+    async run(args, ctx) {
+      if (ctx.mode === "shell") {
+        throw new CommandError("run works from your own terminal, not in this shell: mergestorm run -- <command>");
+      }
+      await cmdRun(args);
+    },
+  },
+  {
+    name: "box",
+    summary: "Your Mergestorm machines: list, stop",
+    usage: BOX_USAGE,
+    async run(args) {
+      await cmdBox(args);
     },
   },
   {
@@ -295,7 +316,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     name: "skill",
     summary: "Install Mergestorm skills for Claude, Cursor, or agents",
     usage: [
-      "mergestorm skill install --claude|--cursor|--agents  Copy the Mergestorm skills into this repo",
+      "mergestorm skill install [name ...] --claude|--cursor|--agents  Copy the Mergestorm skills into this repo (`mergestorm-run` only by name)",
       "  [--json]",
     ],
     async run(args) {
@@ -374,7 +395,7 @@ const SHELL_META: CommandSpec[] = [
 ];
 
 /** Commands omitted from shell autocomplete (oneshot-only entrypoints). */
-const SHELL_OMIT = new Set(["shell"]);
+const SHELL_OMIT = new Set(["shell", "run"]);
 
 export function findCommand(name: string): RegistryCommand | undefined {
   const key = name.toLowerCase();

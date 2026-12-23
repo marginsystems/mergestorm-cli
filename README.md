@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.87`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.88`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.87                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.88                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.87: Stack watches confirm queue landings           │
+│       ▀       New in v0.3.88: mergestorm run, in early access                │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -89,6 +89,9 @@ mergestorm account list [--json]  Saved accounts (up to 3), the active one marke
 mergestorm account use <name>   Make <name> the active account
 mergestorm account remove <name>  Log out of <name> and revoke its key
 mergestorm review [base] [head] Review git diff base...head (default: origin/HEAD or main or master)
+mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer (see below)
+mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees
+mergestorm box stop [<id> | --all]  Stop this worktree's machine, the one named, or all of them
 mergestorm pr <owner/repo>#<n>  Fetch the latest Vortex PR review (`--start`, `--wait`, `--after-sha`, `--pass`, `--after-pass`)
 mergestorm status <job_id>      Fetch a review job (envelope; --json --wait --timeout)
 mergestorm status               Tabbed Status / Usage / Jobs / Config browser (TTY)
@@ -101,7 +104,7 @@ mergestorm settings [--json]    Read or update account/repo automation toggles (
 mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain)
 mergestorm settings --swarm-max on|off  Swarm plus a search of the rest of the repository for what the change breaks (charged by usage, more than Swarm)
 mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
-mergestorm skill install --claude|--cursor|--agents  Copy the Mergestorm skills into this repo
+mergestorm skill install [name ...] --claude|--cursor|--agents  Copy the Mergestorm skills into this repo (`mergestorm-run` only by name)
 mergestorm thread <slug>        Jobs in a review thread
 mergestorm issue create --title <t>  Open a GitHub issue through Mergestorm, no `gh` (`--body`, `--body-file`, `--label`, `--repo`, `--wait`)
 mergestorm issue wait <n>       Wait for the next Vortex verdict; exits 0 once approved, 4 with points, 8 stalled (`--after-round R`)
@@ -269,6 +272,38 @@ Exit codes for `review` and `status`:
 | 7 | Rate limited (`429`) — wait `retry_after_seconds`, or check a running review with `mergestorm jobs` / `status` |
 
 In the interactive shell, Ctrl+C during the wait detaches (job keeps running) — use `status <job_id>` later.
+
+### `run` / `box`
+
+`mergestorm run -- <command>` runs a heavy command (tests, a build, a typecheck) on a Mergestorm machine, prints its output as it arrives and exits with its exit code. It is for coding agents whose commands would otherwise fill your computer. The account needs access to Mergestorm machines.
+
+```bash
+mergestorm run -- npm test
+mergestorm run -- "npm run build && npm test"        # one quoted argument is a shell line
+mergestorm run --size full --timeout 1800 -- npm run test:e2e
+mergestorm run --env API_TOKEN --fetch 'coverage/**' -- npm run coverage
+mergestorm box list
+mergestorm box stop                                  # end this worktree's machine now
+```
+
+- **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Ignored files are never sent. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
+- **Where it runs.** Each worktree has its own box, which stays warm between runs, so installed dependencies and build output are still there. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
+- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 600). `--env NAME` passes the local value of one variable and can be repeated.
+- **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
+- **Stopping.** The first Ctrl-C (or SIGTERM) stops the command and keeps printing until it ends. A second one kills it and exits at once.
+- **`--json`** prints a summary (`box_id`, `exit_code`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. stdout stays the command's own.
+
+`mergestorm skill install mergestorm-run --claude` (or `--cursor`, `--agents`) copies a skill into the repository that makes a coding agent send its tests, builds and typechecks to a machine by itself.
+
+It never runs the command on your computer. When there is no machine, it says that the command did not run and exits 75, and you decide what to do.
+
+| Exit | Meaning |
+|------|---------|
+| the command's | The command ran and ended (128 + n when a signal ended it) |
+| 2 | Usage / bad flags |
+| 75 | The command did not run, its result is unknown because the box was lost, or it passed but a `--fetch` file did not come back; stderr says which |
+| 124 | `--timeout` ended the command |
+| 130 | A second Ctrl-C, or one before the command started (143 for SIGTERM) |
 
 ### `status <job_id>`
 

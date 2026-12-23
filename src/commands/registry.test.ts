@@ -36,6 +36,8 @@ test("shellCommandSpecs folds aliases onto primaries and omits oneshot-only shel
   assert.ok(!names.includes("chains"));
   assert.ok(!names.includes("quit"));
   assert.ok(!names.includes("shell"));
+  assert.ok(!names.includes("run"));
+  assert.ok(names.includes("box"));
   assert.deepEqual(specs.find((c) => c.name === "credits")?.aliases, ["usage"]);
   assert.deepEqual(specs.find((c) => c.name === "branches")?.aliases, ["chains"]);
   assert.deepEqual(specs.find((c) => c.name === "exit")?.aliases, ["quit"]);
@@ -60,6 +62,13 @@ test("formatUsageBody lists every registry usage line", () => {
 
 test("dispatchCommand returns false for unknown names", async () => {
   assert.equal(await dispatchCommand("definitely-not-a-command", [], { mode: "oneshot" }), false);
+});
+
+test("run is refused in the interactive shell, whose line cannot carry a quoted command", async () => {
+  await assert.rejects(
+    () => dispatchCommand("run", ["--", "ls"], { mode: "shell" }),
+    (err: unknown) => err instanceof CommandError && /from your own terminal/.test(err.message),
+  );
 });
 
 test("dispatchCommand runs a command as the --account named anywhere in its args, then restores the active account", async (t) => {

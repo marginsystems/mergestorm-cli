@@ -75,6 +75,8 @@ export const REVIEW_EXIT = {
   stalled: 8,
 } as const;
 
+export const NO_BOX_RESULT_EXIT = 75;
+
 export type CommandErrorExtras = {
   retryAfterSeconds?: number;
   reason?: string;
@@ -144,4 +146,12 @@ export class DetachedError extends Error {
     this.name = "DetachedError";
     this.jobId = jobId;
   }
+}
+
+export function invalidKeyError(): CommandError {
+  return new CommandError(
+    "API key invalid or revoked. Run `mergestorm login` (agents: `mergestorm login --start`, then `--finish`).",
+    1,
+    "auth_invalid",
+  );
 }

@@ -17,9 +17,11 @@ import { CommandError } from "../errors.js";
 import {
   BOUNCE_WATCH_SKILL_NAME,
   cmdSkill,
+  DEFAULT_SKILL_NAMES,
   parseSkillArgs,
   PR_LOOP_SKILL_NAME,
   resolveBundledSkillPath,
+  RUN_SKILL_NAME,
   SKILL_NAME,
   SKILL_NAMES,
   skillDestination,
@@ -52,12 +54,13 @@ async function capture(fn: () => Promise<void>): Promise<string> {
 }
 
 test("parseSkillArgs treats bare skill / help as usage", () => {
-  assert.deepEqual(parseSkillArgs([]), { help: true, json: false, targets: [] });
-  assert.deepEqual(parseSkillArgs(["--help"]), { help: true, json: false, targets: [] });
-  assert.deepEqual(parseSkillArgs(["help"]), { help: true, json: false, targets: [] });
+  assert.deepEqual(parseSkillArgs([]), { help: true, json: false, names: [], targets: [] });
+  assert.deepEqual(parseSkillArgs(["--help"]), { help: true, json: false, names: [], targets: [] });
+  assert.deepEqual(parseSkillArgs(["help"]), { help: true, json: false, names: [], targets: [] });
   assert.deepEqual(parseSkillArgs(["install", "--help"]), {
     help: true,
     json: false,
+    names: [],
     targets: [],
   });
 });
@@ -66,6 +69,7 @@ test("parseSkillArgs requires install plus at least one target", () => {
   assert.deepEqual(parseSkillArgs(["install", "--claude"]), {
     help: false,
     json: false,
+    names: [...DEFAULT_SKILL_NAMES],
     targets: ["claude"],
   });
   assert.deepEqual(
@@ -73,6 +77,7 @@ test("parseSkillArgs requires install plus at least one target", () => {
     {
       help: false,
       json: true,
+      names: [...DEFAULT_SKILL_NAMES],
       targets: ["cursor", "claude", "agents"],
     },
   );
@@ -200,10 +205,35 @@ test("writeSkillCopies installs claude, cursor, and agents paths", async () => {
   assert.ok(written[2]!.endsWith(path.join(".agents", "skills", SKILL_NAME, "SKILL.md")));
 });
 
-test("cmdSkill --claude installs all three skills", async () => {
+test("parseSkillArgs takes skill names in any position and refuses an unknown one", () => {
+  assert.deepEqual(parseSkillArgs(["install", RUN_SKILL_NAME, "--claude", RUN_SKILL_NAME]).names, [RUN_SKILL_NAME]);
+  assert.deepEqual(parseSkillArgs(["install", "--claude", SKILL_NAME, RUN_SKILL_NAME]).names, [SKILL_NAME, RUN_SKILL_NAME]);
+  assert.throws(
+    () => parseSkillArgs(["install", "mergestorm-runs", "--claude"]),
+    (error: unknown) => error instanceof CommandError && SKILL_NAMES.every((name) => error.message.includes(name)),
+  );
+});
+
+test("cmdSkill installs mergestorm-run only when it is named", async () => {
+  const dir = await tmp();
+  const runCopy = skillDestination(dir, "claude", RUN_SKILL_NAME);
+  await capture(() => cmdSkill(["install", "--claude"], { cwd: dir }));
+  await assert.rejects(access(runCopy));
+
+  const named = await tmp();
+  const out = await capture(() => cmdSkill(["install", RUN_SKILL_NAME, "--claude", "--json"], { cwd: named }));
+  const payload = JSON.parse(out) as { names: string[]; written: string[] };
+  assert.deepEqual(payload.names, [RUN_SKILL_NAME]);
+  assert.deepEqual(payload.written.map((file) => path.relative(skillInstallRoot(named), file)), [
+    path.join(".claude", "skills", RUN_SKILL_NAME, "SKILL.md"),
+  ]);
+  assert.equal(await readFile(payload.written[0]!, "utf8"), await readFile(resolveBundledSkillPath(undefined, RUN_SKILL_NAME), "utf8"));
+});
+
+test("cmdSkill --claude installs the three default skills", async () => {
   const dir = await tmp();
   await capture(() => cmdSkill(["install", "--claude"], { cwd: dir }));
-  for (const name of SKILL_NAMES) {
+  for (const name of DEFAULT_SKILL_NAMES) {
     const dest = skillDestination(dir, "claude", name);
     const expected = await readFile(
       resolveBundledSkillPath(undefined, name),
@@ -251,7 +281,7 @@ test("resolveBundledSkillPath resolves bounce-watch in an installed package layo
   assert.match(await readFile(skillFile, "utf8"), /^---\nname: mergestorm-bounce-watch\n/);
 });
 
-test("publish-cli.yml packs all three skills into the npm tarball", async () => {
+test("publish-cli.yml packs all four skills into the npm tarball", async () => {
   const repoRoot = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
   const workflowPath = path.join(repoRoot, ".github/workflows/publish-cli.yml");
   if (!(await access(workflowPath).then(() => true, () => false))) return;
@@ -264,4 +294,6 @@ test("publish-cli.yml packs all three skills into the npm tarball", async () => 
   assert.match(workflow, /skill\/mergestorm-pr-loop\/SKILL\.md/);
   assert.match(workflow, /cp skills\/mergestorm-bounce-watch\/SKILL\.md\s+\\\s+packages\/mergestorm-cli\/skill\/mergestorm-bounce-watch\/SKILL\.md/);
   assert.match(workflow, /"skill\/mergestorm-bounce-watch\/SKILL\.md"/);
+  assert.match(workflow, /cp skills\/mergestorm-run\/SKILL\.md\s+\\\s+packages\/mergestorm-cli\/skill\/mergestorm-run\/SKILL\.md/);
+  assert.match(workflow, /"skill\/mergestorm-run\/SKILL\.md"/);
 });

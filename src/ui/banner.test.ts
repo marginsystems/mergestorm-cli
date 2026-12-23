@@ -178,10 +178,10 @@ test("what's new covers the shipped package version (no empty pane)", () => {
   const rows = buildBannerRows(loggedIn(cliVersion()), 120);
   const text = stripAnsi(rows.join("\n"));
   assert.match(text, new RegExp(`New in v${cliVersion().replace(/\./g, "\\.")}`));
-  assert.match(text, /Stack watches confirm queue landings/);
+  assert.match(text, /mergestorm run, in early access/);
 
   const narrowText = stripAnsi(buildBannerRows(loggedIn(cliVersion()), 80).join("\n"));
-  assert.match(narrowText, /Stack watches confirm/);
+  assert.match(narrowText, /mergestorm run/);
 });
 
 test("idle banner paints every tornado row verbatim", () => {
