@@ -21,13 +21,18 @@ export class RefusedFileError extends Error {
 
 class IncompleteFileError extends Error {}
 
-export function refusalReason(filePath: string, matches: (filePath: string) => boolean): string | null {
+function windowsReadsAnotherPath(part: string): boolean {
+  return /[\\:]|[. ]$|^git~\d+$|^(con|conin\$|conout\$|clock\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i.test(part);
+}
+
+export function refusalReason(filePath: string, matches: (filePath: string) => boolean, platform: NodeJS.Platform = process.platform): string | null {
   if (!filePath || filePath.includes("\0")) return "its path is not valid";
   if (path.posix.isAbsolute(filePath)) return "its path is absolute";
   const parts = filePath.split("/");
   if (parts.includes("..")) return "its path leaves the worktree";
   if (parts.some((part) => part === "" || part === ".")) return "its path is not valid";
   if (parts.some((part) => part.replace(HFS_IGNORED, "").toLowerCase() === ".git")) return "it is inside .git";
+  if (platform === "win32" && parts.some(windowsReadsAnotherPath)) return "Windows reads its name as another path";
   if (!matches(filePath)) return "it does not match the pattern";
   return null;
 }

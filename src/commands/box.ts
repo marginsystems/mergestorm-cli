@@ -7,7 +7,7 @@ import { boxFailureText } from "./run.js";
 
 export const BOX_USAGE = [
   "mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees",
-  "mergestorm box stop [<id> | --all]  Stop this worktree's machine, the one named, or all of them",
+  "mergestorm box stop [<id>]      Stop this worktree's machine, or the one named",
 ];
 
 const VCPUS_PER_SLOT = 2;
@@ -58,14 +58,9 @@ async function stopBoxes(args: string[], api: BoxApi, deps: BoxDeps, print: (lin
     await api.stop(id);
     print(`Stopped ${plainServerText(label)}`);
   };
-  if (args.length > 1) throw usage("name one box, or pass --all");
+  if (args.includes("--all")) throw usage("--all was removed, because it also stopped the machines of other sessions. Nothing was stopped");
+  if (args.length > 1) throw usage("name one box");
   const [target] = args;
-  if (target === "--all") {
-    const boxes = await api.list();
-    if (boxes.length === 0) print("No boxes to stop.");
-    for (const box of boxes) await stop(box.id, `${box.id} (${box.label})`);
-    return;
-  }
   if (target?.startsWith("-")) throw usage(`unknown option ${target}`);
   if (target) {
     await stop(target, target);

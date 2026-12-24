@@ -186,6 +186,28 @@ test("collectChangedFiles keeps reading the working tree when head is the checko
   }
 });
 
+test("collectChangedFiles reads nothing through a link in the working tree", async () => {
+  const f = await featureBranchRepo("mg-git-link-content-");
+  try {
+    execFileSync("git", ["checkout", "-q", "feature"], { cwd: f.repo });
+    await writeFile(path.join(f.repo, ".git", "info", "exclude"), "local.env\nprivate/\n");
+    await writeFile(path.join(f.repo, "local.env"), "LOCAL_ONLY=1\n");
+    await mkdir(path.join(f.repo, "private"));
+    await writeFile(path.join(f.repo, "private", "new.ts"), "local only\n");
+    await symlink("local.env", path.join(f.repo, "settings.ts"));
+    execFileSync("git", ["add", "settings.ts"], { cwd: f.repo });
+    execFileSync("git", ["commit", "-qm", "link"], { cwd: f.repo });
+    await rm(path.join(f.repo, "src"), { recursive: true });
+    await symlink("private", path.join(f.repo, "src"));
+
+    const { result, warnings } = await captureWarnings(() => collectChangedFiles("main", "HEAD", f.repo));
+    assert.deepEqual(result, [{ path: "README.md", content: "feature readme\n" }]);
+    assert.deepEqual(warnings, []);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("a base or a head that looks like a git option fails and writes no file", async () => {
   const f = await featureBranchRepo("mg-git-option-");
   try {

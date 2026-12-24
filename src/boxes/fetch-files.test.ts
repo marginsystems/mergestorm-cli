@@ -63,6 +63,17 @@ test("paths that leave the worktree, touch .git or miss the pattern are refused 
   assert.equal(refusalReason("dist/.github/a.js", () => true), null);
 });
 
+test("names that Windows reads as another path are refused there and allowed elsewhere", () => {
+  const every = () => true;
+  for (const name of ["..\\out.txt", "dist\\..\\..\\out.txt", "C:\\out.txt", "C:out.txt", ".git\\config", "git~1/config", "dist/GIT~2/x", ".git./config", ".git /config", "a.txt:stream", "dist/a.", "dist/a ", "dist/nul", "CON.txt", "aux/x", "com1.log", "lpt¹", "CONIN$", "dist/conout$", "clock$"]) {
+    assert.equal(refusalReason(name, every, "win32"), "Windows reads its name as another path", name);
+    assert.equal(refusalReason(name, every, "linux"), null, name);
+  }
+  for (const name of ["dist/a.js", ".github/a b.yml", "a..b/c", "git~x/y", "v1.2/.env", "console.log", "com/nullable.ts"]) {
+    for (const platform of ["win32", "linux"] as const) assert.equal(refusalReason(name, every, platform), null, name);
+  }
+});
+
 test("a symlink is never written through or over, and only regular files are taken", async (t) => {
   const { base, root, fetch } = setup(t, { "out/a.txt": "a", "link.txt": "b", "src.txt/x": "c", "folder": "d" });
   mkdirSync(path.join(base, "outside"));

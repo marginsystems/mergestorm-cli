@@ -26,7 +26,7 @@ function waitingLine(box: Box): string {
 
 function endedText(reason: string | null): string {
   if (reason === "balance") return "No Surge minutes left. Buy minutes in Usage & Billing on mergestorm.ai.";
-  if (reason === "cap") return "The Surge spend cap is reached. Raise it in the Surge tab on mergestorm.ai.";
+  if (reason === "cap") return "The Surge spend cap is reached. Raise it in Settings → CI runners on mergestorm.ai.";
   return `The box ended before it was ready${reason ? ` (${reason})` : ""}.`;
 }
 

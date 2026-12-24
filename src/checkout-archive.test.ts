@@ -68,6 +68,22 @@ test("a file over the size the server keeps is packed as a path without its cont
   assert.ok(tar.length < LEFT_OUT_FILE_BYTES + 10_000);
 });
 
+test(".nc source is packed whole and .nc data as a path without its content", async (t) => {
+  const { root, commit } = await repository(t, {
+    "a-data.nc": Buffer.concat([Buffer.from("CDF\x01"), Buffer.alloc(4_000)]),
+    "b-source.nc": "module kernel.fs\n",
+    "c-empty.nc": "",
+    "d-after.txt": "after\n",
+  });
+  const tar = gunzipSync((await buildCheckoutArchive({ root, commit, diff: Buffer.from("d") })).archive);
+  const header = (name: string) => tar.subarray(tar.indexOf(`head/${name}\0`)).subarray(0, 512);
+  const sizeAndType = (name: string) => [parseInt(header(name).toString("latin1", 124, 135), 8), header(name).toString("latin1", 156, 157)];
+  assert.deepEqual(["a-data.nc", "b-source.nc", "c-empty.nc", "d-after.txt"].map(sizeAndType), [[0, "2"], [17, "0"], [0, "0"], [6, "0"]]);
+  assert.ok(tar.includes("module kernel.fs\n"));
+  assert.ok(tar.includes("after\n"));
+  assert.ok(!tar.includes("CDF\x01"));
+});
+
 test("a diff over its limit is refused, and one over a megabyte is read whole", async (t) => {
   const { root, git } = await repository(t, { "a.txt": "one\n" });
   git("checkout", "-q", "-b", "feature");

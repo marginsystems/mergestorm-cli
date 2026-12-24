@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -112,6 +113,25 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     const r = runCli(["skill", "help"]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /--claude/);
+  });
+
+  it("starts every git with the working folder left out of the Windows program search", { skip: process.platform === "win32" }, (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "mg-cli-git-"));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const repo = path.join(base, "repo");
+    const bin = path.join(base, "bin");
+    const log = path.join(base, "log");
+    fs.mkdirSync(bin);
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    spawnSync(realGit, ["init", "-q", repo]);
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\necho "$NoDefaultCurrentDirectoryInExePath $*" >> "${log}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MERGESTORM_HOME: path.join(base, "home"), MERGESTORM_API_KEY: "" };
+    delete env.NoDefaultCurrentDirectoryInExePath;
+    const tsx = import.meta.resolve("tsx/esm");
+    spawnSync(nodeBin!, ["--import", tsx, cliTs, "stack", "create", "one", "--onto", "main"], { cwd: repo, env });
+    const starts = fs.readFileSync(log, "utf8").trim().split("\n");
+    assert.ok(starts.some((line) => line.endsWith("rev-parse --git-dir")), starts.join("\n"));
+    assert.deepEqual(starts.filter((line) => !line.startsWith("1 ")), []);
   });
 
   it("unknown command still exits non-zero", () => {

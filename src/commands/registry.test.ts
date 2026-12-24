@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { REPO_SETTINGS_KEYS } from "../api.js";
+import { BEARER_SETTINGS } from "../automation-catalog.js";
 import { loadConfig, saveAccount, useAccount } from "../config.js";
 import { CommandError } from "../errors.js";
 import {
@@ -122,4 +124,15 @@ test("the memory usage offers every kind but rule for add and says where a rule 
   assert.match(add, /--kind style\|preference\|fact\|project\|workflow /);
   assert.doesNotMatch(add, /rule/);
   assert.match(usage.join("\n"), /A rule cannot be added or changed here: the account owner adds or edits it on the Memory page,\n {2}or states it to Breeze/);
+});
+
+test("the settings usage names every settings flag, and every one a repository can set", () => {
+  const usage = COMMAND_REGISTRY.find((command) => command.name === "settings")!.usage;
+  const named = (lines: string[]) => new Set(lines.join("\n").match(/--[a-z-]+/g));
+  const all = named(usage);
+  const repo = named(usage.slice(usage.findIndex((line) => line.includes("--repo <owner>"))));
+  for (const { key, flag } of BEARER_SETTINGS) {
+    assert.ok(all.has(flag), flag);
+    if ((REPO_SETTINGS_KEYS as readonly string[]).includes(key)) assert.ok(repo.has(flag), `${flag} with --repo`);
+  }
 });

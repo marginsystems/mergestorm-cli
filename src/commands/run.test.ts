@@ -423,7 +423,7 @@ test("without a machine the command does not run anywhere and the exit is 75", a
   };
   const full = start(box, root, command);
   assert.equal(await full.done, 75);
-  assert.match(full.text.err, /can have 2 Mergestorm machines at once.*mergestorm box list.*mergestorm box stop <id>[\s\S]*the command did not run/);
+  assert.match(full.text.err, /can have 2 Mergestorm machines at once.*mergestorm box list.*Other sessions may be using them.*mergestorm box stop <id>.*only if it is yours[\s\S]*the command did not run/);
   assert.equal(existsSync(path.join(root, "ran-here")), false);
   assert.equal(box.runs.size, 0);
 });
@@ -457,11 +457,61 @@ test("a box that ended before the start is replaced once, and one lost during th
   assert.equal(box.requests.length, 5);
   assert.match(lost.text.err, /the box was lost while the command ran \(server_lost\)[\s\S]*the state of the command is unknown/);
 
+  box.boxFields = { end_reason: "silent" };
+  const silent = start(box, root, ["--", "true"]);
+  assert.equal(await silent.done, 75);
+  assert.equal(box.requests.length, 6);
+  assert.match(silent.text.err, /stopped answering[^\n]*its machine was fine[^\n]*used all the memory[\s\S]*the state of the command is unknown/);
+
   box.intercept = (call, res) => call === "POST /:id/http/runs" && gone(res);
   const unclear = start(box, root, ["--", "true"]);
   assert.equal(await unclear.done, 75);
-  assert.equal(box.requests.length, 6);
+  assert.equal(box.requests.length, 7);
   assert.match(unclear.text.err, /unknown/);
+});
+
+test("a command killed by the end of its machine names the reason, and any other kill keeps 137", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const killed = ["--json", "--", "echo began; kill -9 $$"];
+  const asked = () => box.calls.filter((call) => call === "GET /:id").length;
+
+  box.boxFields = { end_reason: "stopped" };
+  const stopped = start(box, root, killed);
+  assert.equal(await stopped.done, 75);
+  assert.equal(stopped.text.out, "began\n");
+  assert.match(stopped.text.err, /`mergestorm box stop` ended this machine while the command ran[\s\S]*the state of the command is unknown/);
+  assert.equal(asked(), 1);
+
+  const fetched = start(box, root, ["--fetch", "made.txt", "--", "echo made > made.txt; kill -9 $$"]);
+  assert.equal(await fetched.done, 75);
+  assert.equal(readFileSync(path.join(root, "made.txt"), "utf8"), "made\n");
+  assert.match(fetched.text.err, /brought back 1 file[\s\S]*`mergestorm box stop` ended this machine/);
+
+  box.boxFields = { end_reason: "max_age" };
+  const aged = start(box, root, killed);
+  assert.equal(await aged.done, 75);
+  assert.match(aged.text.err, /the box was lost while the command ran \(max_age\)/);
+
+  box.boxFields = {};
+  const alone = start(box, root, killed);
+  assert.equal(await alone.done, 137);
+  assert.doesNotMatch(alone.text.err, /unknown/);
+
+  box.boxFields = { end_reason: "stopped" };
+  box.intercept = (call, res) => call === "GET /:id" && Boolean(res.writeHead(500).end());
+  const unanswered = start(box, root, killed);
+  assert.equal(await unanswered.done, 137);
+
+  box.intercept = () => false;
+  const before = asked();
+  const other = start(box, root, ["--", "exit 1"]);
+  assert.equal(await other.done, 1);
+  const interrupted = start(box, root, ["--", "trap 'kill -9 $$' INT; echo ready; while :; do sleep 0.05; done"]);
+  await interrupted.seen("ready");
+  interrupted.signals.emit("SIGINT");
+  assert.equal(await interrupted.done, 137);
+  assert.equal(asked(), before);
 });
 
 test("a start whose answer was lost is repeated as the same run", async (t) => {

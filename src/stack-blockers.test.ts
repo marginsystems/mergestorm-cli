@@ -503,6 +503,28 @@ test("a missing land PR is not raised while the gate only waits, on an open laye
     .repair?.kind, undefined);
 });
 
+test("a land PR a person closed asks the human instead of telling an agent to open it again (#10617)", () => {
+  const merged = layer({ state: "merged", prNumber: 42, position: 1 });
+  const closedLand = layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 2, state: "closed" });
+  const reason = "landing blocked: land_pr_closed: land PR #2874 was closed without merging at abcdef0, " +
+    "so it stays closed until someone opens it again or a push moves mg-stack-79";
+  const byGate = { ...unitStack([merged], { state: "growing", landPrNumber: 2874, landingBlockReason: reason }), autoEnqueueWhenReady: true };
+  const autoLandOff = { ...unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: closedLand }), autoEnqueueWhenReady: false };
+  for (const s of [byGate, autoLandOff]) {
+    const { attention, repair } = stackBlockers(s);
+    assert.equal(attention?.prNumber, 2874);
+    assert.match(attention?.blocker ?? "", /^Closed without merging: land PR #2874/);
+    assert.equal(repair?.kind, "land_pr_closed");
+    assert.match(repair?.steps ?? "", /ask the human whether this work should still land/);
+    assert.match(repair?.steps ?? "", /mg stack ensure-land-pr \S+ --reopen/);
+  }
+  const pushedAfterClose = { ...autoLandOff, autoEnqueueWhenReady: true };
+  assert.equal(stackBlockers(pushedAfterClose).attention, null);
+  const reopened = unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: { ...closedLand, state: "clean" }, landingBlockReason: reason });
+  assert.equal(stackBlockers(reopened).attention, null);
+  assert.equal(stackBlockers(reopened).repair, null);
+});
+
 test("a failed land gate on a land PR that Cyclone is patching holds in progress with no repair", () => {
   const land = layer({ branch: "mg-stack-79", parentBranch: "main", prNumber: 2874, position: 1, cycloneStatus: "patching" });
   const blockers = stackBlockers(unitStack([land], { state: "landing", landPrNumber: 2874,
@@ -571,6 +593,7 @@ test("the agents-busy hold names exactly the blockers no agent run clears", () =
     queue_stalled: false,
     cyclone_stalled: false,
     land_pr_missing: false,
+    land_pr_closed: false,
   };
   for (const reason of Object.keys(expected) as StackBlockerReason[]) {
     assert.equal(agentsCannotClear(reason), expected[reason], reason);

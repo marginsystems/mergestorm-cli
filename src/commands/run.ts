@@ -31,6 +31,7 @@ const VCPUS_PER_SLOT = 2;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const KILL_WAIT_MS = 2000;
 const CLOSED_OUTPUT_EXIT = 141;
+const KILLED_EXIT = 137;
 const NAMED_FILES = 5;
 
 export type RunOptions = {
@@ -117,6 +118,13 @@ export type RunProgress = {
   runningSeconds: number;
   bytesSent: number;
 };
+
+class BoxEndedDuringRunError extends Error {
+  constructor(readonly reason: string) {
+    super(goneText(reason));
+    this.name = "BoxEndedDuringRunError";
+  }
+}
 
 export function newRunProgress(): RunProgress {
   return { boxId: null, started: false, starting: Promise.resolve(), commandExit: null, failure: null, waitingSeconds: 0, syncingSeconds: 0, runningSeconds: 0, bytesSent: 0 };
@@ -273,6 +281,13 @@ async function runInBox(session: Session, boxId: string, request: { cwd: string;
   }
 }
 
+async function endReasonAfter(exitCode: number, session: Session, boxId: string): Promise<string | null> {
+  const { api, interrupts } = session;
+  if (exitCode !== KILLED_EXIT || interrupts.first) return null;
+  const box = await api.get(boxId, 0, interrupts.signal).catch(() => null);
+  return box?.end_reason || null;
+}
+
 async function bringFilesBack(session: Session, boxId: string, snapshot: Snapshot, patterns: string[]): Promise<boolean> {
   const { api, clock, interrupts, say } = session;
   const keepLocal = new Set(snapshot.withheld.map((secret) => secret.path));
@@ -300,8 +315,11 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
   warnAboutSnapshot(snapshot, say);
   const boxId = await prepareBox(session, snapshot);
   const exitCode = await timed(clock, (taken) => (progress.runningSeconds += taken), () => runInBox(session, boxId, { cwd: worktree.prefix, env: values }));
-  progress.commandExit = exitCode;
-  if (patterns.length === 0 || (await bringFilesBack(session, boxId, snapshot, patterns)) || exitCode !== 0) return exitCode;
+  const endReason = await endReasonAfter(exitCode, session, boxId);
+  if (endReason === null) progress.commandExit = exitCode;
+  const everyFileCameBack = patterns.length === 0 || (await bringFilesBack(session, boxId, snapshot, patterns));
+  if (endReason !== null) throw new BoxEndedDuringRunError(endReason);
+  if (everyFileCameBack || exitCode !== 0) return exitCode;
   if (interrupts.first) return SIGNAL_EXIT[interrupts.first];
   say(`the command itself exited with 0; exiting with ${NO_BOX_RESULT_EXIT} because not every file came back`);
   return NO_BOX_RESULT_EXIT;
@@ -311,9 +329,19 @@ export function boxFailureText(error: unknown): string {
   if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm machines are not available on this account yet.";
   if (error instanceof BoxApiError && error.code === "too_many_boxes") {
     const reason = error.message === error.code ? "This account has no room for another Mergestorm machine." : error.message;
-    return `${reason} See them with \`mergestorm box list\` and stop one with \`mergestorm box stop <id>\`.`;
+    return `${reason} See them with \`mergestorm box list\`. Other sessions may be using them: stop one with \`mergestorm box stop <id>\` only if it is yours.`;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+function goneText(reason: string | null): string {
+  if (reason === "stopped") {
+    return "`mergestorm box stop` ended this machine while the command ran, so the command was cut off. Run it again to get a new machine";
+  }
+  if (reason === "silent") {
+    return "the box stopped answering while the command ran, but its machine was fine. Most often the command used all the memory";
+  }
+  return `the box was lost while the command ran${reason ? ` (${reason})` : ""}`;
 }
 
 async function explainFailure(session: Session, error: unknown): Promise<number> {
@@ -336,10 +364,15 @@ async function explainFailure(session: Session, error: unknown): Promise<number>
     say("the command did not run");
     return NO_BOX_RESULT_EXIT;
   }
+  if (error instanceof BoxEndedDuringRunError) {
+    explain(error.message);
+    say("the state of the command is unknown");
+    return NO_BOX_RESULT_EXIT;
+  }
   const boxIsGone = error instanceof BoxApiError && [404, 409, 410].includes(error.status);
   if (boxIsGone) {
     const ended = await api.get(progress.boxId!, 0, interrupts.signal).catch(() => null);
-    explain(`the box was lost while the command ran${ended?.end_reason ? ` (${ended.end_reason})` : ""}`);
+    explain(goneText(ended?.end_reason ?? null));
   } else explain(boxFailureText(error));
   say("the state of the command is unknown");
   return NO_BOX_RESULT_EXIT;

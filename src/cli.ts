@@ -15,6 +15,8 @@ import { ansi } from "./ui/ansi.js";
 import { printWordmark } from "./ui/banner.js";
 import { cliVersion } from "./version.js";
 
+process.env.NoDefaultCurrentDirectoryInExePath = "1";
+
 if (!isSupportedNode()) {
   console.error(unsupportedNodeMessage());
   process.exit(1);

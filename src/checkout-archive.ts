@@ -40,12 +40,13 @@ export const LEFT_OUT_EXTENSIONS: readonly string[] = [
   "zip", "tar", "gz", "tgz", "rar", "7z", "bz2", "xz",
   "pdf", "exe", "dll", "so", "dylib", "bin", "wasm", "class", "jar",
   "sqlite", "db", "parquet", "onnx", "pt", "pth", "ckpt", "safetensors",
-  "npy", "npz", "nc", "nc4", "cdf", "hdf5", "h5", "hdf",
+  "npy", "npz", "nc4", "cdf", "hdf5", "h5", "hdf",
 ];
 
 export const LEFT_OUT_FILE_BYTES = 1_500_000;
 
 const TREE_LIST_MAX_BYTES = 256_000_000;
+const NC_SAMPLE_BYTES = 8_000;
 const BLOCK_BYTES = 512;
 const TAR_NAME_BYTES = 100;
 
@@ -53,6 +54,10 @@ export function isLeftOutOfCheckout(filePath: string): boolean {
   const extension = path.posix.extname(filePath).slice(1).toLowerCase();
   return LEFT_OUT_EXTENSIONS.includes(extension) ||
     filePath.split("/").some((segment) => LEFT_OUT_DIRECTORIES.includes(segment));
+}
+
+export function isBinaryNcFile(filePath: string, start: Buffer): boolean {
+  return path.posix.extname(filePath).toLowerCase() === ".nc" && start.subarray(0, NC_SAMPLE_BYTES).includes(0);
 }
 
 function tooLarge(what: string): CommandError {
@@ -248,8 +253,18 @@ export async function buildCheckoutArchive(input: {
         yield pathOnly();
         continue;
       }
+      const content = objects.content(size);
+      const chunks: Buffer[] = [];
+      if (path.posix.extname(file.path).toLowerCase() === ".nc") {
+        for await (const chunk of content) chunks.push(chunk);
+        if (isBinaryNcFile(file.path, Buffer.concat(chunks))) {
+          yield pathOnly();
+          continue;
+        }
+      }
       yield count(tarEntryHeaders(entryPath, size, "0", file.kind === "executable" ? 0o755 : 0o644), size);
-      yield* objects.content(size);
+      yield* chunks;
+      yield* content;
       yield tarPadding(size);
     }
     yield end;

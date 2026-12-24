@@ -1,6 +1,6 @@
 # Mergestorm CLI
 
-Review a local git diff with Mergestorm without opening a GitHub PR — for local loops and CI. Diffs are reviewed by the same engine as PR reviews and each review consumes one standard credit.
+Review a local git diff with Mergestorm without opening a GitHub PR — for local loops and CI. Diffs are reviewed by the same engine as PR reviews and are charged by usage from the same credit pool (1 credit per $0.04 of model cost). One credit is held while a review runs.
 
 If Mergestorm is useful to you, please star [marginsystems/mergestorm-cli](https://github.com/marginsystems/mergestorm-cli) on GitHub: it helps other developers find it.
 
@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.90`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.91`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.90                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.91                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.90: run says why it got no machine                 │
+│       ▀       New in v0.3.91: stack close closes a whole stack               │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -71,7 +71,7 @@ mergestorm> exit
 
 Bare command names still work exactly as before (`review`, `help`, `exit`, …) — typing `/` at the start of a line opens a compact autocomplete overlay (aliases folded onto the primary name, Up/Down scroll a viewport, Esc dismisses, Tab completes, Enter accepts a prefix or submits an exact name as typed, Left/Right move the cursor). Arrow-key history, Ctrl+A/E, Ctrl+U/K work as in a regular shell. At the idle prompt, **Ctrl+C twice** (within ~1.5s) exits the shell; a single Ctrl+C clears the line and shows a confirm hint. While `review` / `status` is waiting, Ctrl+C detaches or aborts that wait (job may keep running) — it does not exit the shell. Ctrl+D on an empty line, or `exit` / `quit`, also leave the shell. On a dumb terminal, without color, or when piped, the box falls back to plain ASCII borders (or no shell at all for non-TTY input).
 
-`credits` / `usage` on a TTY open a tabbed **Status / Usage / Jobs** browser (Usage selected): Left/Right switch tabs, Up/Down scroll or select, Enter on a job opens its `status` detail in place, Esc backs out, `q` closes. `status` with no job id opens the same browser on the Status tab. Piped / non-TTY output keeps the static panel: key · plan, a credit bar sized to the terminal, `Resets … (UTC)`, then the last five jobs; `--json` adds `recent_jobs` and is unchanged. `branches` (alias `chains`) lists recently reviewed branches; on a TTY you arrow-select one to open its review-chain timeline. `chain [slug]` shows that timeline directly (defaults to `local/<current-git-branch>`).
+`credits` / `usage` on a TTY open a tabbed **Status / Usage / Jobs / Config** browser (Usage selected): Left/Right switch tabs, Up/Down scroll or select, Enter on a job opens its `status` detail in place, Esc backs out, `q` closes. `status` with no job id opens the same browser on the Status tab. Piped / non-TTY output keeps the static panel: key · plan, a credit bar sized to the terminal, `Resets … (UTC)`, then the last five jobs; `--json` adds `recent_jobs` and is unchanged. `branches` (alias `chains`) lists recently reviewed branches; on a TTY you arrow-select one to open its review-chain timeline. `chain [slug]` shows that timeline directly (defaults to `local/<current-git-branch>`).
 
 ## Commands
 
@@ -89,9 +89,9 @@ mergestorm account list [--json]  Saved accounts (up to 3), the active one marke
 mergestorm account use <name>   Make <name> the active account
 mergestorm account remove <name>  Log out of <name> and revoke its key
 mergestorm review [base] [head] Review git diff base...head (default: origin/HEAD or main or master)
-mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer (see below)
-mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees
-mergestorm box stop [<id> | --all]  Stop this worktree's machine, the one named, or all of them
+mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer (not open to customer accounts yet; see below)
+mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees (not open to customer accounts yet)
+mergestorm box stop [<id>]      Stop this worktree's machine, or the one named
 mergestorm pr <owner/repo>#<n>  Fetch the latest Vortex PR review (`--start`, `--wait`, `--after-sha`, `--pass`, `--after-pass`)
 mergestorm status <job_id>      Fetch a review job (envelope; --json --wait --timeout)
 mergestorm status               Tabbed Status / Usage / Jobs / Config browser (TTY)
@@ -100,7 +100,7 @@ mergestorm jobs [n] [--json]    Recent review jobs (default 10, max 50)
 mergestorm branches [n]         Recently reviewed branches (arrow-pick on TTY)
 mergestorm chain [slug]         Branch review-chain timeline (default: current branch)
 mergestorm whoami [--json]      Active account, key prefix, plan, API base, config path
-mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`)
+mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`; `mergestorm --help` lists every flag)
 mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain)
 mergestorm settings --swarm-max on|off  Swarm plus a search of the rest of the repository for what the change breaks (charged by usage, more than Swarm)
 mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
@@ -113,7 +113,7 @@ mergestorm queue [list] [--json]  List live and recent bounced merge-queue entri
 mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing
 mergestorm queue rm <entry-id|stack-id> [--json]  Cancel a live merge-queue entry (operator-requested; turns Auto land off)
 mergestorm stack create [name]  New local stack layer (optional `--onto` / `--trunk` / `--extend` and policy flags)
-mergestorm stack submit         Push layers, open PRs (`gh`), register via adopt (optional `--extend`, `--server-side`, policy flags)
+mergestorm stack submit         Push layers, open PRs (with `gh` when it is signed in, else through the Surge App), register via adopt (optional `--extend`, `--server-side`, policy flags)
 mergestorm stack publish        Publish the current branch through Mergestorm with no GitHub credentials (`--base <branch> --extend` to stack, `--status` to read it)
 mergestorm stack list [--json]  List registered stacks
 mergestorm stack status <stack-id> [--json]  Enriched stack status, checks, blockers, and agent state
@@ -121,9 +121,10 @@ mergestorm stack set <stack-id> [--auto-land on|off] [--auto-review|--auto-patch
 mergestorm stack adopt <owner/repo>#<pr>  Import an existing open PR chain
 mergestorm stack restack <stack-id>  Restack descendants
 mergestorm stack resume-seam <stack-id> [--json]  Re-queue a stuck seam review at the live head
-mergestorm stack ensure-land-pr <stack-id> [--json]  Open or find the land PR for a fully promoted review unit
+mergestorm stack ensure-land-pr <stack-id> [--reopen] [--json]  Open or find the land PR for a fully promoted review unit (`--reopen`: also after someone closed it)
 mergestorm stack sync <stack-id> [--json]  Re-sync stack topology, CI, and display state from GitHub
 mergestorm stack land <stack-id>     Land / promote (into review unit when present)
+mergestorm stack close <stack-id> [--yes] [--json]  Close every open PR of the stack without merging and remove the stack (see below)
 mergestorm stack wait <stack-id> [--timeout <s>]  Wait for stack attention (default 45s, max 300s; 0 = one snapshot, no wait)
 mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <text>] [--max <min>] [--head <sha>] [--json]  Background stack watcher (see below)
 mergestorm stack reset --force  Clear local authoring state (not branches/PRs)
@@ -156,11 +157,20 @@ mg stack watch 11111111-1111-4111-8111-111111111111 --head "$(git rev-parse HEAD
 When a stack hits a recoverable server-side state with no active Vortex or Cyclone run, use the bounded recovery subcommands instead of closing or manually recreating the stack:
 
 - `mg stack resume-seam <stack-id> [--json]` — re-queues a stuck seam review at the live head (`seam_review_stuck`).
-- `mg stack ensure-land-pr <stack-id> [--json]` — opens or returns the land PR for a fully promoted review unit (`land_pr_unavailable`).
+- `mg stack ensure-land-pr <stack-id> [--reopen] [--json]` — opens or returns the land PR for a fully promoted review unit (`land_pr_unavailable`). A land PR closed without merging stays closed at that commit (`land_pr_closed`) and the command refuses; `--reopen` opens one again. Agents pass it only when the human says the work should still land.
 - `mg stack sync <stack-id> [--json]` — re-syncs stack topology, CI, and display state from GitHub.
 - `mg queue rm <entry-id|stack-id> [--json]` — operator-requested cancellation of a live merge-queue entry (turns Auto land off with reason `cancelled`; do not re-arm Auto land automatically unless requested).
 
 Closing a stack stays out of automatic recovery, and a missing or closed stack is never treated as a confirmed landing.
+
+### Closing a stack
+
+`mg stack close <stack-id>` does what Close does on the dashboard: it closes every open pull request of the stack on GitHub without merging, deletes the stack's `mg-stack-<n>` branch and removes the stack. Your own branches stay.
+
+- It names the pull requests and asks first. `--yes` skips the question.
+- With `--json`, or without a terminal, it cannot ask. It then closes nothing and exits 2 unless `--yes` is given.
+- When GitHub refuses to close a pull request, it exits 1 and names the ones that are still open. Run it again to retry.
+- An agent runs it with `--yes` only when the human asked to close that stack.
 
 ### Dismissing a finding
 
@@ -174,7 +184,7 @@ Use `mergestorm dismiss` when a Vortex finding is wrong and you have checked it 
 - Vortex does not raise a dismissed finding again on the same diff (the same head, or a restack with an unchanged diff).
 - With `--json`, the result carries `gate` and, for a stack PR, `watch.next` (the next `stack_wait` call, plus `watch.next.background`, the `mg stack watch` command to run in the background instead).
 
-`mg` is a short alias for `mergestorm` (same binary), e.g. `mg stack create`. Happy path: **create → commit → submit → restack → land**. On review-unit stacks, `stack land` **promotes** the tip into the unit (same gates as the dashboard); otherwise it lands the bottom open PR. `stack adopt` is for importing a chain that already exists on GitHub (legacy / Graphite). Restack/land use the same login key (`/api/v1/stacks`). Unattended landing is `mg queue add`.
+`mg` is a short alias for `mergestorm` (same binary), e.g. `mg stack create`. Happy path: **create → commit → submit → restack → land**. On review-unit stacks, `stack land` **promotes** the tip into the unit (same gates as the dashboard); otherwise it lands the bottom open PR. `stack adopt` is for importing a chain that already exists on GitHub (legacy / Graphite). Restack/land use the same login key (`/api/v1/stacks`). Unattended landing goes through the merge queue: Auto land queues a stack once it is ready, or you queue it with `mg queue add`.
 
 `stack create` always starts a new single PR from trunk unless you pass **`--extend`**, even when the worktree is still on an earlier PR's branch: it checks out the new branch from `origin/<trunk>` (or local trunk; from `HEAD` when trunk is checked out). It discovers trunk (`main` / `master` / `origin/HEAD`, overridable with `--trunk`) and records `{ branch, parentBranch }` in CLI-managed state under **`~/.mergestorm/stacks/<repo-id>/stack.json`**. The CLI updates this automatically; never edit it. Each worktree has its own authoring state; independent clones stay isolated too. Creating onto trunk with a non-empty active stack starts a new one.
 
@@ -220,7 +230,7 @@ Runs a browser device-authorization flow: prints a short code, opens `https://me
 
 Up to three accounts can stay logged in at once. `mg login` again adds another account, or replaces the key of an account that is already saved. A fourth login is refused with the three names; remove one first. A login saved by an older `mg` migrates on first read into an account named by its key prefix (`msk_live_abcd`), and takes its real name the next time a command such as `mg whoami` reaches the API. The file also keeps the active account's key at its top level, so an older `mg` or `mergestorm-mcp` on the same machine keeps signing in as the active account.
 
-For headless or CI environments, use `mergestorm login --key` to paste an existing `msk_live_…` key (create one on the dashboard [Settings → API](https://mergestorm.ai/settings#api)). On a TTY the paste is hidden (not echoed); the CLI verifies the key with the API before saving.
+For headless or CI environments, use `mergestorm login --key` to paste an existing `msk_live_…` key (create one on the dashboard [Settings → API keys](https://mergestorm.ai/settings#api)). On a TTY the paste is hidden (not echoed); the CLI verifies the key with the API before saving.
 
 For an agent, which cannot sit in a prompt while a person signs in, use two steps. `mergestorm login --start` prints the URL and the short code and exits. Give both to the account owner, who opens [mergestorm.ai/cli/auth](https://mergestorm.ai/cli/auth) on any device, signs in, and approves the code. Then `mergestorm login --finish` stores the API key. The code lasts 10 minutes, and `--finish` can be run again if it is interrupted before the approval.
 
@@ -240,7 +250,7 @@ Logs out of the active account (or the one named with `--account`): revokes that
 
 ### `review [base] [head]`
 
-Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a swarm review can exceed 3 minutes). A review reads at most 40 changed files. When a diff has more, the output says `Files: 40 of 566 read in full, 526 not read`, the verdict is never `approve`, and `--json` lists the files in `findings.coverage`; review a smaller range to cover them. The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. GitHub Vortex will read house-rule files in a later PR (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules). That ingest is not shipping yet.
+Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a swarm review can exceed 3 minutes). A review reads at most 40 changed files. When a diff has more, the output says `Files: 40 of 566 read in full, 526 not read`, the verdict is never `approve`, and `--json` lists the files in `findings.coverage`; review a smaller range to cover them. The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. Vortex reads house-rule files (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules) on GitHub pull requests only; a local review does not.
 
 ```bash
 mergestorm review              # discovered trunk (origin/HEAD, main, or master)...HEAD
@@ -275,7 +285,7 @@ In the interactive shell, Ctrl+C during the wait detaches (job keeps running) �
 
 ### `run` / `box`
 
-`mergestorm run -- <command>` runs a heavy command (tests, a build, a typecheck) on a Mergestorm machine, prints its output as it arrives and exits with its exit code. It is for coding agents whose commands would otherwise fill your computer. The account needs access to Mergestorm machines.
+`mergestorm run -- <command>` runs a heavy command (tests, a build, a typecheck) on a Mergestorm machine, prints its output as it arrives and exits with its exit code. It is for coding agents whose commands would otherwise fill your computer. Mergestorm machines are not open to customer accounts yet, so on other accounts the command does not run and exits 75.
 
 ```bash
 mergestorm run -- npm test
@@ -301,7 +311,7 @@ It never runs the command on your computer. When there is no machine, it says th
 |------|---------|
 | the command's | The command ran and ended (128 + n when a signal ended it) |
 | 2 | Usage / bad flags |
-| 75 | The command did not run, its result is unknown because the box was lost, or it passed but a `--fetch` file did not come back; stderr says which |
+| 75 | The command did not run, its result is unknown because the box was lost or `mergestorm box stop` ended it, or it passed but a `--fetch` file did not come back; stderr says which |
 | 124 | `--timeout` ended the command |
 | 130 | A second Ctrl-C, or one before the command started (143 for SIGTERM) |
 

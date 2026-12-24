@@ -69,11 +69,14 @@ export type StackBlockerReason =
   | "auto_land_not_deciding"
   | "queue_stalled"
   | "cyclone_stalled"
-  | "land_pr_missing";
+  | "land_pr_missing"
+  | "land_pr_closed";
 
 type ClassifiedStackBlocker = StackBlocker & { reason: StackBlockerReason };
 
 type NamedBlocker = { blocker: string; reason: StackBlockerReason };
+
+const LAND_PR_CLOSED_REASON = /\bland_pr_closed\b/;
 
 export function landGateIsPending(reason: string | null | undefined): boolean {
   const token = reason?.trim().replace(/^landing blocked:\s*/i, "").match(/^[a-z_]+/i)?.[0] ?? "";
@@ -617,7 +620,7 @@ function layerAttention(
     }
     if (!queueJudges && stack.unit?.landPrNumber === layer.prNumber) {
       const landing = stack.unit.landingBlockReason?.trim();
-      if (landing && !landGateIsPending(landing)) return hardBlock(landing, "land_gate");
+      if (landing && !landGateIsPending(landing) && !LAND_PR_CLOSED_REASON.test(landing)) return hardBlock(landing, "land_gate");
     }
     const stalled = stalledCycloneRun(layer, nowMs);
     if (stalled) return hardBlock(cycloneStalledBlocker(stalled, nowMs), "cyclone_stalled");
@@ -1296,6 +1299,11 @@ export function stackRepair(
 
 const LAND_PR_MISSING_PREFIX = "No open land PR for ";
 
+function landPrLeftClosed(stack: StackDto, landing: string | undefined): boolean {
+  if (landing && LAND_PR_CLOSED_REASON.test(landing)) return true;
+  return stack.unit?.landPr?.state === "closed" && stack.autoEnqueueWhenReady !== true && !landing;
+}
+
 function landPrMissing(
   stack: StackDto,
   candidate: StackLayerDto | undefined,
@@ -1304,15 +1312,35 @@ function landPrMissing(
   if (!unit || candidate || stack.archivedAt || unit.state === "landed" || unit.state === "abandoned") return null;
   if (stack.layers.some((layer) => !isTerminalLayer(layer))) return null;
   const landing = unit.landingBlockReason?.trim();
-  if (!landing || landGateIsPending(landing) || unit.landPr?.state === "merged") return null;
+  const leftClosed = landPrLeftClosed(stack, landing);
+  if (unit.landPr?.state === "merged") return null;
+  if (!leftClosed && (!landing || landGateIsPending(landing))) return null;
   const closed = unit.landPr && unit.landPr.prNumber > 0 ? unit.landPr : null;
   const prNumber = unit.landPrNumber ?? closed?.prNumber ??
     stack.layers.filter((layer) => layer.prNumber > 0).sort((a, b) => b.position - a.position)[0]?.prNumber;
   if (prNumber == null || prNumber <= 0) return null;
   const headSha = closed?.headSha ?? null;
   const target = unit.landTarget?.trim() || stack.landTarget;
-  const detail = landing.replace(/^landing blocked:\s*/i, "").replace(/^land_pr_unavailable:\s*/i, "").trim() || null;
+  const detail = landing?.replace(/^landing blocked:\s*/i, "").replace(/^land_pr_(?:unavailable|closed):\s*/i, "").trim() || null;
   const landPrRef = unit.landPrNumber ?? closed?.prNumber ?? null;
+  if (leftClosed) {
+    const landPr = landPrRef != null ? `land PR #${landPrRef}` : `the land PR of ${unit.branch}`;
+    return {
+      reason: "land_pr_closed",
+      attention: {
+        prNumber, headSha, bounceKind: null,
+        blocker: `Closed without merging: ${landPr} — Mergestorm leaves it closed, so ${unit.branch} does not land in ${target}`,
+      },
+      repair: {
+        kind: "land_pr_closed",
+        prNumber,
+        headSha,
+        branch: unit.branch,
+        detail,
+        steps: `Someone closed ${landPr} without merging it, and ${unit.branch} has not moved since. Mergestorm does not open another one by itself. Do not open it again on your own: ask the human whether this work should still land. If yes, open a land PR again with mg stack ensure-land-pr ${stack.id} --reopen or stack_recover (action "ensure_land_pr", reopen true). If the work is no longer wanted, the human closes the stack from its menu on the Mergestorm dashboard. A new commit on ${unit.branch} also opens a land PR again when Auto land is on. Do not open a PR into ${target} yourself.`,
+      },
+    };
+  }
   const restore = landPrRef != null
     ? `restore it from the closed land PR's head (gh pr view ${landPrRef} --repo ${stack.owner}/${stack.repo} --json headRefOid,state, then git push origin <that sha>:refs/heads/${unit.branch}) and reopen #${landPrRef}`
     : `restore it from the commit it pointed at (git push origin <sha>:refs/heads/${unit.branch})`;

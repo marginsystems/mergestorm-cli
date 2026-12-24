@@ -59,8 +59,10 @@ export type CommandErrorCode =
   | "ci_failed"
   | "vortex_not_green"
   | "ensure_land_pr_failed"
+  | "land_pr_closed"
   | "resume_seam_failed"
   | "stack_closed"
+  | "stack_close_failed"
   | "agents_busy";
 
 /** Stable one-shot exit codes for machine callers of `mergestorm review`. */

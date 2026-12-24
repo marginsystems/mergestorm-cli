@@ -927,7 +927,7 @@ function refusalReason(body: unknown): string | undefined {
 }
 
 const SURGE_REFUSAL_FALLBACK =
-  "Mergestorm Surge is not installed or not ready on this repository. Install it from Agents.";
+  "Mergestorm Surge is not installed or not ready on this repository. Install it in Settings → CI runners.";
 
 function surgeRefusal(body: unknown): CommandError | null {
   if (!body || typeof body !== "object") return null;
@@ -948,7 +948,7 @@ function surgeRefusal(body: unknown): CommandError | null {
 
 const GITHUB_UNREADABLE_MESSAGE = "GitHub could not be read just now; try again.";
 
-function serverMessage(message: unknown): string | null {
+export function serverMessage(message: unknown): string | null {
   if (typeof message !== "string") return null;
   const plain = plainServerText(message).trim();
   return plain ? plain : null;
@@ -1621,21 +1621,24 @@ export function issueNotApprovedRefusal(status: number, body: unknown, owner: st
   return issueNotApprovedError(issues, serverMessage(refusal.message));
 }
 
-async function stackMutation(
+export async function stackMutation(
   stackId: string,
   pathSuffix: string,
   method: "POST" | "PATCH",
   json: unknown | undefined,
   failLabel: string,
   cfg?: Config,
+  opts?: { timeoutMs?: number; refusal?: (body: unknown) => CommandError | null },
 ): Promise<unknown> {
   const resolved = cfg ?? (await loadConfig());
   const { status, body, retryAfterSeconds } = await apiFetch(
     resolved,
     `/api/v1/stacks/${encodeURIComponent(stackId)}${pathSuffix}`,
-    method === "PATCH"
-      ? { method, json }
-      : { method, json: json ?? {} },
+    {
+      method,
+      json: method === "PATCH" ? json : json ?? {},
+      timeoutMs: opts?.timeoutMs,
+    },
   );
   if (status === 429) {
     throw new CommandError(
@@ -1662,8 +1665,8 @@ async function stackMutation(
     );
   }
   if (status !== 200) {
-    const surge = surgeRefusal(body);
-    if (surge) throw surge;
+    const refusal = surgeRefusal(body) ?? opts?.refusal?.(body);
+    if (refusal) throw refusal;
     const rejection = body as { error?: unknown; message?: unknown } | null;
     const errCode = typeof rejection?.error === "string" && rejection.error.trim() ? rejection.error.trim() : undefined;
     const errMessage = serverMessage(rejection?.message);
@@ -1679,7 +1682,7 @@ async function stackMutation(
       );
     }
     if (status === 409 || status === 422) {
-      if (errCode === "unit_terminal" || errCode === "members_remaining" || errCode === "ensure_land_pr_failed" || errCode === "head_changed" || errCode === "busy") {
+      if (errCode === "unit_terminal" || errCode === "members_remaining" || errCode === "ensure_land_pr_failed" || errCode === "land_pr_closed" || errCode === "head_changed" || errCode === "busy") {
         throw new CommandError(errMessage ?? `${failLabel} (${errCode})`, 1, errCode);
       }
       if (errCode) {
@@ -1747,12 +1750,12 @@ export type EnsureLandPrResult = {
   [key: string]: unknown;
 };
 
-export async function ensureLandPr(stackId: string, cfg?: Config): Promise<EnsureLandPrResult> {
+export async function ensureLandPr(stackId: string, cfg?: Config, opts?: { reopen?: boolean }): Promise<EnsureLandPrResult> {
   return (await stackMutation(
     stackId,
     "/ensure-land-pr",
     "POST",
-    {},
+    opts?.reopen ? { reopen: true } : {},
     "Failed to ensure land PR",
     cfg,
   )) as EnsureLandPrResult;

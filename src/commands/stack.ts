@@ -91,6 +91,7 @@ import {
   type StackWatchEnvelope,
 } from "../stack-watch.js";
 import { runStackWatch, STACK_WATCH_EXIT, stackWatchClosingSentence, stackWatchFailedLine, type StackWatchLoopResult, type StackWatchUntil } from "../stack-watch-loop.js";
+import { requireStackId, UUID_RE } from "../stack-id.js";
 import { isMgParkBranch, planSubmitLayerBases } from "../submit-pr-base.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
@@ -98,6 +99,9 @@ import { present } from "../ui/present.js";
 import { canBrowse } from "./browse.js";
 import { isTransientReviewPollError } from "./review-client.js";
 import { openHelpBrowser } from "./help.js";
+import { cmdStackClose } from "./stack-close.js";
+
+export { requireStackId };
 
 function stackHeldLine(held: StackHeldBlocker | null | undefined): string[] {
   if (!held) return [];
@@ -161,9 +165,15 @@ const STACK_USAGE = `usage:
   mergestorm stack adopt <owner/repo>#<pr> [--auto-land on|off] [--auto-review on|off] [--auto-patch on|off] [--auto-resolve-conflicts on|off] [--auto-fix-ci on|off] [--json]
   mergestorm stack restack <stack-id> [--json]
   mergestorm stack resume-seam <stack-id> [--json]
-  mergestorm stack ensure-land-pr <stack-id> [--json]
+  mergestorm stack ensure-land-pr <stack-id> [--reopen] [--json]
+    --reopen opens a land PR again after someone closed the last one without merging. An agent passes it only on the human's yes.
   mergestorm stack sync <stack-id> [--json]
   mergestorm stack land <stack-id> [--json]
+  mergestorm stack close <stack-id> [--yes] [--json]
+    Closes every open pull request of the stack on GitHub without merging, deletes its mg-stack-<n> branch
+    and removes the stack. Your own branches stay. It names the pull requests and asks first; --yes skips the
+    question. With --json or without a terminal it cannot ask, so it refuses unless --yes is given. An agent
+    passes --yes only when the human asked to close this stack.
 
   --auto-review / --auto-patch / --auto-resolve-conflicts / --auto-fix-ci pin
   Vortex auto-review and the Cyclone automations for
@@ -281,17 +291,6 @@ export function stackShapeLine(input: { layers: number; base: string; extendedSt
   if (input.extendedStack) return `  Added ${input.layers === 1 ? "1 layer" : `${input.layers} layers`} to an existing stack (--extend).`;
   if (input.layers === 1) return `  A new single PR onto ${input.base}.`;
   return `  A new stack of ${input.layers} layers onto ${input.base}.`;
-}
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function requireStackId(raw: string | undefined, usage: string): string {
-  const id = raw?.trim() ?? "";
-  if (!id || !UUID_RE.test(id)) {
-    throw new CommandError(usage);
-  }
-  return id;
 }
 
 /** Parse `owner/repo#12` or `owner/repo 12`. */
@@ -2100,12 +2099,13 @@ async function cmdStackResumeSeam(args: string[]): Promise<void> {
 
 async function cmdStackEnsureLandPr(args: string[]): Promise<void> {
   const asJson = args.includes("--json");
+  const reopen = args.includes("--reopen");
   const id = requireStackId(
-    args.find((a) => a !== "--json"),
-    "usage: mergestorm stack ensure-land-pr <stack-id>",
+    args.find((a) => a !== "--json" && a !== "--reopen"),
+    "usage: mergestorm stack ensure-land-pr <stack-id> [--reopen] [--json]",
   );
   const cfg = await loadConfig();
-  const body = await ensureLandPr(id, cfg);
+  const body = await ensureLandPr(id, cfg, { reopen });
   const watch = openStackWatch(id, { unread: true });
   if (asJson) {
     console.log(JSON.stringify(withWatch(body, watch), null, 2));
@@ -2222,5 +2222,6 @@ export async function cmdStack(args: string[], options: { signal?: AbortSignal }
   if (sub === "ensure-land-pr") return cmdStackEnsureLandPr(rest);
   if (sub === "sync") return cmdStackSync(rest);
   if (sub === "land") return cmdStackLand(rest);
+  if (sub === "close") return cmdStackClose(rest);
   throw new CommandError(`${STACK_USAGE}\nunknown stack subcommand: ${sub}`);
 }

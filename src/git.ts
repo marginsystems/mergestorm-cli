@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 
 export function git(args: string[], cwd = process.cwd(), env?: NodeJS.ProcessEnv): string {
@@ -115,12 +115,22 @@ function warnUnreadable(name: string): void {
   );
 }
 
+async function leadsThroughLink(name: string, root: string): Promise<boolean> {
+  let current = root;
+  for (const part of name.split("/")) {
+    current = path.join(current, part);
+    if ((await lstat(current)).isSymbolicLink()) return true;
+  }
+  return false;
+}
+
 async function readWorkingTreeFiles(names: string[], root: string): Promise<UploadFile[]> {
   const files: UploadFile[] = [];
   for (const name of names) {
     const abs = path.join(root, name);
     try {
-      const st = await stat(abs);
+      if (await leadsThroughLink(name, root)) continue;
+      const st = await lstat(abs);
       if (!st.isFile() || st.size > MAX_UPLOAD_FILE_BYTES) continue;
       const content = await readFile(abs, "utf8");
       files.push({ path: name, content });

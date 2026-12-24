@@ -10,7 +10,9 @@ export function isNotARepoGitError(detail: string): boolean {
   return /not a git repository|gitfile does not point to a valid repository/i.test(detail);
 }
 
-const classifierEnv: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "C" };
+function classifierEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, LC_ALL: "C" };
+}
 
 function rethrowIfNotARepo(err: unknown): never {
   const detail = err instanceof Error ? err.message : String(err);
@@ -22,7 +24,7 @@ function rethrowIfNotARepo(err: unknown): never {
 
 export function gitTopLevel(cwd = process.cwd()): string {
   try {
-    return realpathSync(git(["rev-parse", "--show-toplevel"], cwd, classifierEnv).trim());
+    return realpathSync(git(["rev-parse", "--show-toplevel"], cwd, classifierEnv()).trim());
   } catch (err) {
     rethrowIfNotARepo(err);
   }
@@ -35,7 +37,7 @@ export function gitTopLevel(cwd = process.cwd()): string {
 export function stableRepoId(cwd = process.cwd()): string {
   let raw: string;
   try {
-    raw = git(["rev-parse", "--git-dir"], cwd, classifierEnv).trim();
+    raw = git(["rev-parse", "--git-dir"], cwd, classifierEnv()).trim();
   } catch (err) {
     rethrowIfNotARepo(err);
   }

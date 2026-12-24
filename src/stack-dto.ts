@@ -613,6 +613,7 @@ export const AUTO_LAND_WAITS = {
   land_pr_push_unreviewed: { words: "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head", mover: "vortex", escalation: "aged" },
   land_pr_head_unexplained: { words: "GitHub's activity list for the stack trunk does not show the push that made the land PR head", mover: "github", escalation: "aged" },
   conflict_unchanged: { words: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since", mover: "person", escalation: "aged" },
+  land_pr_closed: { words: "the land PR was closed without merging, and Auto land waits for someone to open it again or for a push to the stack branch", mover: "person", escalation: "aged" },
   land_pr_unavailable: { words: "the land PR cannot be opened or found", mover: "person", escalation: "aged" },
   github_unreadable: { words: "Mergestorm cannot read this PR from GitHub", mover: "github", escalation: "aged" },
   land_gate_failed: { words: "the check before landing keeps failing with an error", mover: "auto_land", escalation: "aged" },
@@ -944,7 +945,7 @@ export type StackRepairHint =
     steps: string;
   }
   | {
-    kind: "land_pr_unavailable";
+    kind: "land_pr_unavailable" | "land_pr_closed";
     prNumber: number;
     headSha: string | null;
     branch: string;

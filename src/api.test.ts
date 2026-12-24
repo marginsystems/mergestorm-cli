@@ -600,7 +600,7 @@ test("findStackPull appends a separate installUrl to a Surge refusal and falls b
       err instanceof CommandError &&
       err.code === "cyclone_permission_missing" &&
       err.reason === "surge_permission_missing" &&
-      err.message === "Mergestorm Surge is not installed or not ready on this repository. Install it from Agents.",
+      err.message === "Mergestorm Surge is not installed or not ready on this repository. Install it in Settings → CI runners.",
   );
 });
 
@@ -626,7 +626,7 @@ test("openStackPull keeps today's Cyclone sentence for a refusal without a Surge
 
 test("adoptStack surfaces a Surge installation held by another Mergestorm account under its own code", async () => {
   const message =
-    "The Mergestorm Surge GitHub App is installed on acme/widgets, but its installation on GitHub ohnodev is linked to a different Mergestorm account. Sign in to the Mergestorm account that connected GitHub ohnodev, or connect GitHub ohnodev to this account from Agents.";
+    "The Mergestorm Surge GitHub App is installed on acme/widgets, but its installation on GitHub ohnodev is linked to a different Mergestorm account. Sign in to the Mergestorm account that connected GitHub ohnodev, or connect GitHub ohnodev to this account in Settings → CI runners.";
   mockFetch(400, { error: "surge_other_account", reason: "surge_other_account", installed_on: "ohnodev", message });
   await assert.rejects(
     () => adoptStack("acme", "widgets", 42, cfg),
@@ -639,14 +639,14 @@ test("adoptStack surfaces a Surge installation held by another Mergestorm accoun
 });
 
 test("adoptStack carries the Surge reason with the server's Surge message, and no reason without one", async () => {
-  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents." });
+  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners." });
   await assert.rejects(
     () => adoptStack("acme", "widgets", 42, cfg),
     (err: unknown) =>
       err instanceof CommandError &&
       err.code === "cyclone_not_connected" &&
       err.reason === "surge_not_connected" &&
-      err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents.",
+      err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners.",
   );
   mockFetch(400, { error: "cyclone_not_connected", message: "Connect the Cyclone GitHub App to adopt this pull request." });
   await assert.rejects(
@@ -660,14 +660,14 @@ test("adoptStack carries the Surge reason with the server's Surge message, and n
 });
 
 test("a stack POST prints the server's Surge message; without a Surge reason it keeps the raw failure", async () => {
-  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents." });
+  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners." });
   await assert.rejects(
     () => ensureUpperPark("stack-1", cfg),
     (err: unknown) =>
       err instanceof CommandError &&
       err.code === "cyclone_not_connected" &&
       err.reason === "surge_not_connected" &&
-      err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents.",
+      err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners.",
   );
   mockFetch(400, { error: "cyclone_not_connected", message: "Connect Cyclone." });
   await assert.rejects(
@@ -787,10 +787,10 @@ test("adoptStack shows the install link of a Surge refusal", async () => {
 });
 
 test("enqueueStack prints the server's Surge message and keeps other refusals as they were", async () => {
-  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents." });
+  mockFetch(400, { error: "cyclone_not_connected", reason: "surge_not_connected", message: "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners." });
   await assert.rejects(
     () => enqueueStack("stack-1", cfg),
-    (err: unknown) => err instanceof CommandError && err.reason === "surge_not_connected" && err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it from Agents.",
+    (err: unknown) => err instanceof CommandError && err.reason === "surge_not_connected" && err.message === "Install the Mergestorm Surge GitHub App to adopt this pull request. Surge is the write app: adopt, restack, the merge queue, and Auto land all run through it. Install it in Settings → CI runners.",
   );
   mockFetch(400, { error: "cyclone_not_connected", message: "Connect Cyclone." });
   await assert.rejects(
@@ -1292,6 +1292,19 @@ test("resumeSeam, ensureLandPr, and syncStack post to stack control routes and p
     assert.equal(err.code, "unit_not_found");
     return true;
   });
+
+  const sent: unknown[] = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { reopen?: boolean };
+    sent.push(body);
+    return body.reopen
+      ? new Response(JSON.stringify({ landPrNumber: 17, created: true }), { status: 200 })
+      : new Response(JSON.stringify({ error: "land_pr_closed", message: "Land PR #16 was closed without merging" }), { status: 422 });
+  };
+  await assert.rejects(() => ensureLandPr("stack-1", cfg), (err: unknown) =>
+    err instanceof CommandError && err.code === "land_pr_closed" && /Land PR #16 was closed/.test(err.message));
+  assert.equal((await ensureLandPr("stack-1", cfg, { reopen: true })).landPrNumber, 17);
+  assert.deepEqual(sent, [{}, { reopen: true }]);
 
   globalThis.fetch = async () => new Response(JSON.stringify({ error: "forbidden", message: "not stack owner" }), { status: 403 });
   await assert.rejects(() => resumeSeam("stack-1", cfg), (err: unknown) => {

@@ -57,14 +57,13 @@ test("box list prints one row a box, or the raw list", async () => {
   assert.match(none.printed[0]!, /^No boxes/);
 });
 
-test("box stop takes an id, --all, or this worktree's box", async (t) => {
+test("box stop takes an id or this worktree's box, and leaves the others alone", async (t) => {
   const root = worktree(t);
   const mine = box({ id: "mine", workspace_key: await workspaceKey(root) });
   const { stopped, run } = setup([box({ id: "other" }), mine], root);
   await run("stop");
   await run("stop", "named");
-  await run("stop", "--all");
-  assert.deepEqual(stopped, ["mine", "named", "other", "mine"]);
+  assert.deepEqual(stopped, ["mine", "named"]);
   const without = setup([box({ id: "other" })], root);
   await without.run("stop");
   assert.deepEqual([without.stopped, without.printed], [[], ["This worktree has no box."]]);
@@ -72,7 +71,7 @@ test("box stop takes an id, --all, or this worktree's box", async (t) => {
 
 test("wrong arguments stop nothing", async () => {
   const { stopped, run } = setup([box({})]);
-  for (const args of [[], ["start"], ["list", "x"], ["stop", "a", "b"], ["stop", "--every"]]) {
+  for (const args of [[], ["start"], ["list", "x"], ["stop", "a", "b"], ["stop", "--every"], ["stop", "--all"], ["stop", "b1", "--all"]]) {
     await assert.rejects(run(...args), (error: unknown) => error instanceof CommandError && error.exitCode === 2);
   }
   assert.deepEqual(stopped, []);
@@ -83,7 +82,7 @@ test("an account without machines gets the same refusal as mergestorm run", asyn
     throw new BoxApiError("Boxes are not available on this account.", { status: 403, code: "boxes_not_available" });
   };
   const api = { list: refuse, stop: refuse } as unknown as BoxApi;
-  for (const args of [["list"], ["stop", "named"], ["stop", "--all"]]) {
+  for (const args of [["list"], ["stop", "named"]]) {
     await assert.rejects(
       cmdBox(args, { loadConfig: async () => ({}), createApi: () => api, print: () => undefined }),
       (error: unknown) => error instanceof CommandError && error.message === "Mergestorm machines are not available on this account yet.",
