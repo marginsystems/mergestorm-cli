@@ -161,6 +161,17 @@ test("an answer that goes silent is dropped as a lost connection", async (t) => 
   );
 });
 
+test("a read that ignores its silence limit is dropped as a lost connection", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) })));
+  const api = createBoxApi({ apiKey: "msk_live_test", apiBase: "https://api.example.test", ignoreEnv: true }, { silenceLimitMs: 20 });
+  await assert.rejects(
+    (async () => {
+      for await (const _frame of api.readRun("b", "r", 0));
+    })(),
+    (error: unknown) => error instanceof BoxApiError && error.retryable,
+  );
+});
+
 test("a source upload that stalls, or is never answered, fails and can be tried again", async (t) => {
   const { api } = await serve(t, () => {}, 100, 100);
   const lost = (error: unknown) => error instanceof BoxApiError && error.retryable;

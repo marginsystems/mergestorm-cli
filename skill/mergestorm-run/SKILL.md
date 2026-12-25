@@ -39,7 +39,13 @@ mergestorm run --env API_TOKEN -- npm run test:integration
 - The first run on a machine installs the dependencies itself. Later runs start in seconds.
 - Do not pipe its output outside the quotes (`| tail`): the pipe hides the exit code.
 - What the command writes stays on the machine. Pass `--fetch '<pattern>'` for files you or the user need here, such as `dist/**`, a coverage report or screenshots. `**` crosses folders.
-- The machine has no graphics card. For a WebGL page, make the code that launches Chromium add `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist` when `process.env.MERGESTORM_BOX === "1"`, which is about 3 times faster there. Keep that check in the launch code: a browser on the user's computer must not get these flags. If the page then has no WebGL, run it without them.
+- The machine has no graphics card, so its frame rates say nothing about a real one. To test that a WebGL page works, make the code that launches Chromium add `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist` when `process.env.MERGESTORM_BOX === "1"`, which is about 3 times faster there. Keep that check in the launch code: a browser on the user's computer must not get these flags. If the page then has no WebGL, run it without them.
+- To measure frame rates or look at a page on a real graphics card, use `--size nvidia`: a second machine of this worktree with Windows, an NVIDIA L4 and 4 vCPU. Use it for nothing else.
+  - Chrome, Firefox, Node and Git are installed. The command runs in Git's `bash`, and packages with native parts are installed again there.
+  - `measure-page` is installed there: `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. It takes a folder or an address, opens it in Chrome at 1920x1080 with the sound off, and prints frames per second, frame times, draw calls, the load of the card and the processor, and what the main thread did. `measure/` gets `report.json` and `page.png`: look at the picture before you trust the numbers.
+  - By default it measures once the page draws. Pass `--ready '<JavaScript>'` when a menu or a loading screen draws too, and `--before '<JavaScript>'` for what must be set before the page starts, such as a quality level in `localStorage`. `measure-page --help` lists the rest. It counts only what the main thread draws, not a worker.
+  - When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle` flags, and read the WebGL renderer first: a number counts only when it names NVIDIA.
+  - These machines are often sold out. Run it in the background; the wait can take the whole `--wait`.
 - Ignored files and secrets such as `.env` are not sent. When a test needs ignored build output, build it in the same command: `mergestorm run -- "npm run build && npm test"`. Pass a needed variable by name with `--env NAME`.
 
 ## Exit codes

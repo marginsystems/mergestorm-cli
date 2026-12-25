@@ -97,7 +97,7 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
       const idleMs = queuedMs != null && progressMs != null ? Math.min(queuedMs, progressMs) : queuedMs;
       const queuedAhead = entry.repoQueue?.queuedAhead ?? 0;
       const turn = queuedAhead > 0
-        ? `behind ${queuedAhead} older queued ${queuedAhead === 1 ? "entry" : "entries"}`
+        ? `behind ${queuedAhead} queued ${queuedAhead === 1 ? "entry" : "entries"}`
         : "not picked up yet";
       const moved = progressMs != null && queuedMs != null && progressMs < queuedMs
         ? `; the queue last moved ${minutesOf(progressMs)}m ago`

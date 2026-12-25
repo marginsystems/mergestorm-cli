@@ -2,17 +2,21 @@ import { ReadableStream } from "node:stream/web";
 import { MERGESTORM_CLIENT_HEADER, apiFetch, parseRetryAfterSeconds, resolveClientHeader } from "../api.js";
 import { apiBase, resolveApiKey, resolveChatId, type Config } from "../config.js";
 import { invalidKeyError, isCommandErrorCode, plainServerText } from "../errors.js";
+import { rejectOnAbort } from "../limited-fetch.js";
 import { FrameDecoder, STATUS_FRAME, type Frame } from "./frames.js";
 
 export type BoxSlots = 2 | 4;
+export type BoxMachine = "linux" | "nvidia";
+export type BoxRequest = { workspace_key: string; label: string; size: BoxSlots; machine?: BoxMachine };
 
 export type Box = {
   id: string;
   workspace_key: string;
   label: string;
   size: number;
+  machine?: BoxMachine;
   state: "waiting" | "running" | "ended";
-  waiting_for: "server" | "slot" | null;
+  waiting_for: "server" | "slot" | "nvidia" | null;
   requested_at: string;
   end_reason: string | null;
 };
@@ -121,7 +125,7 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
     return answer.body as T;
   }
 
-  async function open(route: string, init: RequestInit & { duplex?: "half" }, signal: AbortSignal | undefined): Promise<Response> {
+  async function open(route: string, init: RequestInit & { duplex?: "half" }, signal: AbortSignal): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${resolveApiKey(cfg) ?? ""}`);
     headers.set(MERGESTORM_CLIENT_HEADER, resolveClientHeader(cfg));
@@ -129,10 +133,10 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
     if (chatId) headers.set("x-mergestorm-chat-id", chatId);
     let response: Response;
     try {
-      response = await fetch(`${apiBase(cfg)}${route}`, { ...init, headers, signal });
+      response = await rejectOnAbort(signal, fetch(`${apiBase(cfg)}${route}`, { ...init, headers, signal }));
       if (response.status === 200) return response;
       if (response.status === 401) throw invalidKeyError();
-      const body = parsed(await response.text());
+      const body = parsed(await rejectOnAbort(signal, response.text()));
       throw answerError(response.status, body, parseRetryAfterSeconds({ header: response.headers.get("retry-after"), body }));
     } catch (error) {
       if (error instanceof BoxApiError || isCommandErrorCode(error, "auth_invalid")) throw error;
@@ -150,7 +154,7 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
       try {
         for (;;) {
           guard.listen();
-          const { done, value } = await reader.read().catch((error: unknown) => {
+          const { done, value } = await rejectOnAbort(guard.signal, reader.read()).catch((error: unknown) => {
             throw connectionError(error);
           });
           guard.pause();
@@ -169,7 +173,7 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   }
 
   return {
-    async request(input: { workspace_key: string; label: string; size: BoxSlots }, signal?: AbortSignal): Promise<Box> {
+    async request(input: BoxRequest, signal?: AbortSignal): Promise<Box> {
       return (await call<{ box: Box }>("POST", ROUTE, signal, input)).box;
     },
     async list(signal?: AbortSignal): Promise<Box[]> {
@@ -205,7 +209,7 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
           },
           guard.signal,
         );
-        await response.arrayBuffer().catch((error: unknown) => {
+        await rejectOnAbort(guard.signal, response.arrayBuffer()).catch((error: unknown) => {
           throw connectionError(error);
         });
       } catch (error) {

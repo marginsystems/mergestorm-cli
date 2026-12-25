@@ -1,4 +1,4 @@
-import { LONG_POLL_SECONDS, type Box, type BoxApi, type BoxSlots } from "./box-api.js";
+import { LONG_POLL_SECONDS, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
 import { withRetry, type Clock } from "./retry.js";
 
 const FIRST_ANSWER_LIMIT_MS = 30_000;
@@ -12,7 +12,7 @@ export class NoBoxError extends Error {
 
 export type GetBoxOptions = {
   api: BoxApi;
-  workspace: { workspace_key: string; label: string; size: BoxSlots };
+  workspace: BoxRequest;
   waitSeconds: number;
   clock: Clock;
   signal?: AbortSignal;
@@ -21,6 +21,7 @@ export type GetBoxOptions = {
 };
 
 function waitingLine(box: Box): string {
+  if (box.waiting_for === "nvidia") return "waiting for an NVIDIA machine; when AWS has none free this can take a while";
   return box.waiting_for === "server" ? "a new machine is starting (about a minute)" : "waiting for a free machine";
 }
 
@@ -40,6 +41,10 @@ export async function getBox(options: GetBoxOptions): Promise<Box> {
   };
   let box = await withRetry(() => api.request(options.workspace, signal), { clock, signal, giveUpMs: FIRST_ANSWER_LIMIT_MS });
   options.onBox?.(box);
+  if (options.workspace.machine === "nvidia" && box.machine !== "nvidia") {
+    await api.stop(box.id, signal).catch(() => {});
+    throw new NoBoxError("The server has no NVIDIA machines yet");
+  }
   let lastLine = "";
   while (box.state === "waiting") {
     secondsLeft();

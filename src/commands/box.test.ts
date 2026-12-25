@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { BoxApiError, type Box, type BoxApi } from "../boxes/box-api.js";
-import { workspaceKey } from "../boxes/workspace.js";
+import { boxKey } from "../boxes/workspace.js";
 import { CommandError } from "../errors.js";
 import { ageLabel, cmdBox, formatBoxes } from "./box.js";
 
@@ -26,7 +26,7 @@ function setup(boxes: Box[], cwd?: string) {
     },
   } as unknown as BoxApi;
   const run = (...args: string[]) => cmdBox(args, { loadConfig: async () => ({}), createApi: () => api, cwd, now: () => NOW, print: (line) => printed.push(line) });
-  return { printed, stopped, run };
+  return { printed, stopped, api, run };
 }
 
 function worktree(t: TestContext): string {
@@ -48,6 +48,7 @@ test("box list prints one row a box, or the raw list", async () => {
     formatBoxes(boxes, NOW),
     ["ID  LABEL        STATE             SIZE    AGE", "b1  shop         running           4 vCPU  1h 5m", "b2  cart (shop)  waiting (server)  8 vCPU  <1m"].join("\n"),
   );
+  assert.match(formatBoxes([box({ machine: "nvidia" })], NOW), /^b1 +shop +running +NVIDIA L4 +1h 5m$/m);
   assert.equal(ageLabel("2026-12-23T11:18:00Z", NOW), "42m");
   const { printed, run } = setup(boxes);
   await run("list", "--json");
@@ -59,7 +60,7 @@ test("box list prints one row a box, or the raw list", async () => {
 
 test("box stop takes an id or this worktree's box, and leaves the others alone", async (t) => {
   const root = worktree(t);
-  const mine = box({ id: "mine", workspace_key: await workspaceKey(root) });
+  const mine = box({ id: "mine", workspace_key: await boxKey(root, "linux") });
   const { stopped, run } = setup([box({ id: "other" }), mine], root);
   await run("stop");
   await run("stop", "named");
@@ -67,6 +68,27 @@ test("box stop takes an id or this worktree's box, and leaves the others alone",
   const without = setup([box({ id: "other" })], root);
   await without.run("stop");
   assert.deepEqual([without.stopped, without.printed], [[], ["This worktree has no box."]]);
+});
+
+test("box stop ends the worktree's Linux box and its NVIDIA box, and says which", async (t) => {
+  const root = worktree(t);
+  const linux = box({ id: "one", workspace_key: await boxKey(root, "linux") });
+  const card = box({ id: "two", workspace_key: await boxKey(root, "nvidia"), machine: "nvidia" });
+  const { stopped, printed, run } = setup([linux, box({ id: "other" }), card], root);
+  await run("stop");
+  assert.deepEqual(stopped, ["one", "two"]);
+  assert.deepEqual(printed, ["Stopped one (shop)", "Stopped two (shop, NVIDIA L4)"]);
+});
+
+test("a box that cannot be stopped does not keep the other one running, and both are named", async (t) => {
+  const root = worktree(t);
+  const linux = box({ id: "one", workspace_key: await boxKey(root, "linux") });
+  const card = box({ id: "two", workspace_key: await boxKey(root, "nvidia"), machine: "nvidia" });
+  const { stopped, printed, api, run } = setup([linux, card], root);
+  const stop = api.stop;
+  api.stop = async (id) => (id === "one" ? Promise.reject(new BoxApiError("Lost the connection", { status: 0 })) : stop(id));
+  await assert.rejects(run("stop"), (error: unknown) => error instanceof CommandError && error.message === "Did not stop one (shop): Lost the connection");
+  assert.deepEqual([stopped, printed], [["two"], ["Stopped two (shop, NVIDIA L4)"]]);
 });
 
 test("wrong arguments stop nothing", async () => {

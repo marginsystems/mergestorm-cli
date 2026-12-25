@@ -91,6 +91,7 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     const r = runCli(["queue", "--help"]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /queue add <stack-id>/);
+    assert.match(r.stdout, /queue front <entry-id\|stack-id>/);
     assert.match(r.stdout, /queue rm <entry-id\|stack-id>/);
     assert.doesNotMatch(r.stdout, /unknown queue subcommand/);
   });

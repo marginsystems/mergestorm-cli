@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BoxApiError, type Box, type BoxApi } from "./box-api.js";
+import { BoxApiError, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
 import { NoBoxError, getBox } from "./get-box.js";
 
 const WORKSPACE = { workspace_key: "k", label: "l", size: 2 } as const;
@@ -32,7 +32,7 @@ function setup(answers: (Box | Error)[], pollMs = 25_000) {
     },
   } as unknown as BoxApi;
   const clock = { now: () => time, sleep: async (ms: number) => void (time += ms) };
-  const start = (waitSeconds = 600) => getBox({ api, workspace: WORKSPACE, waitSeconds, clock, say: (line) => said.push(line) });
+  const start = (waitSeconds = 600, workspace: BoxRequest = WORKSPACE) => getBox({ api, workspace, waitSeconds, clock, say: (line) => said.push(line) });
   return { said, waits, stopped, start, now: clock.now };
 }
 
@@ -46,6 +46,20 @@ test("the wait says what it waits for, once each, and rides over a lost connecti
   const { start, said } = setup([box({}), box({}), new BoxApiError("lost", { status: 502 }), box({ waiting_for: "server" }), box({ waiting_for: "server" }), box({ state: "running" })]);
   assert.equal((await start()).state, "running");
   assert.deepEqual(said, ["waiting for a free machine", "a new machine is starting (about a minute)"]);
+});
+
+test("a wait for an NVIDIA machine says that it can be long", async () => {
+  const { start, said, stopped } = setup([box({ machine: "nvidia", waiting_for: "nvidia" }), box({ machine: "nvidia", state: "running", waiting_for: null })]);
+  assert.equal((await start(600, { ...WORKSPACE, machine: "nvidia" })).state, "running");
+  assert.deepEqual([said, stopped], [["waiting for an NVIDIA machine; when AWS has none free this can take a while"], []]);
+});
+
+test("a server that answers an NVIDIA request with another machine gets it back", async () => {
+  for (const other of [box({ state: "running" }), box({ machine: "linux" })]) {
+    const { start, stopped, waits } = setup([other]);
+    await assert.rejects(start(600, { ...WORKSPACE, machine: "nvidia" }), (error: unknown) => error instanceof NoBoxError && error.message === "The server has no NVIDIA machines yet");
+    assert.deepEqual([stopped, waits], [["b1"], []]);
+  }
 });
 
 test("no machine in time gives up and leaves the box to other runs of the worktree", async () => {

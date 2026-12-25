@@ -11,6 +11,7 @@ import {
   type CommandErrorCode,
   plainServerText,
 } from "./errors.js";
+import { DEFAULT_API_TIMEOUT_MS, fetchText } from "./limited-fetch.js";
 import type { MergeQueueEntryDto, StackDto } from "./stack-dto.js";
 
 export type {
@@ -24,13 +25,7 @@ export type {
   StackLayerDto,
 } from "./stack-dto.js";
 
-/** Default per-request timeout so a hung API cannot stall the shell/CI forever. */
-export const DEFAULT_API_TIMEOUT_MS = 30_000;
-
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-/** Message prefix of the CommandError thrown when a request exceeds its timeout. */
-export const API_TIMEOUT_PREFIX = "Request timed out after";
+export { API_TIMEOUT_PREFIX, DEFAULT_API_TIMEOUT_MS } from "./limited-fetch.js";
 
 export type ApiFetchInit = RequestInit & {
   json?: unknown;
@@ -77,57 +72,6 @@ export function parseRetryAfterSeconds(input: {
   if (fromBody === undefined) return fromHeader;
   if (fromHeader === undefined) return fromBody;
   return Math.max(fromBody, fromHeader);
-}
-
-function isAbortLike(err: unknown): err is Error {
-  return (
-    err instanceof Error &&
-    (err.name === "AbortError" || err.name === "TimeoutError")
-  );
-}
-
-/**
- * Combine an optional caller signal with a ref'd timeout.
- * (Built-in `AbortSignal.timeout` unrefs its timer, which can leave hung
- * fetches without a live timer in edge cases / tests.)
- */
-function withRequestSignal(
-  userSignal: AbortSignal | null | undefined,
-  timeoutMs: number,
-): { signal: AbortSignal; dispose: () => void } {
-  const ac = new AbortController();
-  const timer = setTimeout(() => {
-    ac.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
-  }, Math.min(timeoutMs, MAX_TIMER_DELAY_MS));
-
-  const onUserAbort = () => {
-    ac.abort(userSignal!.reason);
-  };
-  if (userSignal) {
-    if (userSignal.aborted) onUserAbort();
-    else userSignal.addEventListener("abort", onUserAbort, { once: true });
-  }
-
-  return {
-    signal: ac.signal,
-    dispose: () => {
-      clearTimeout(timer);
-      userSignal?.removeEventListener("abort", onUserAbort);
-    },
-  };
-}
-
-/** Map hung-request aborts to CommandError; preserve caller cancel (Ctrl+C detach). */
-function rethrowFetchAbort(err: unknown, timeoutMs: number): never {
-  if (isAbortLike(err)) {
-    if (err.name === "AbortError") throw err;
-    throw new CommandError(
-      `${API_TIMEOUT_PREFIX} ${Math.round(timeoutMs / 1000)}s. Check network connectivity and API status.`,
-      1,
-      "api_timeout",
-    );
-  }
-  throw err;
 }
 
 export const MERGESTORM_CLIENT_HEADER = "x-mergestorm-client";
@@ -178,17 +122,7 @@ export async function apiFetch(
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(json);
   }
-  const { signal, dispose } = withRequestSignal(userSignal, timeoutMs);
-  let res: Response;
-  let text = "";
-  try {
-    res = await fetch(`${apiBase(cfg)}${route}`, { ...rest, headers, body, signal });
-    text = await res.text();
-  } catch (err) {
-    rethrowFetchAbort(err, timeoutMs);
-  } finally {
-    dispose();
-  }
+  const { res, text } = await fetchText(`${apiBase(cfg)}${route}`, { ...rest, headers, body, signal: userSignal }, timeoutMs);
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
@@ -215,23 +149,12 @@ export async function devicePost(
   json: unknown,
   opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ status: number; body: any }> {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
-  const { signal, dispose } = withRequestSignal(opts.signal, timeoutMs);
-  let res: Response;
-  let text = "";
-  try {
-    res = await fetch(`${base}${route}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(json),
-      signal,
-    });
-    text = await res.text();
-  } catch (err) {
-    rethrowFetchAbort(err, timeoutMs);
-  } finally {
-    dispose();
-  }
+  const { res, text } = await fetchText(`${base}${route}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(json),
+    signal: opts.signal,
+  }, opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS);
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
@@ -930,7 +853,7 @@ function refusalReason(body: unknown): string | undefined {
 const SURGE_REFUSAL_FALLBACK =
   "Mergestorm Surge is not installed or not ready on this repository. Install it in Settings → CI runners.";
 
-function surgeRefusal(body: unknown): CommandError | null {
+export function surgeRefusal(body: unknown): CommandError | null {
   if (!body || typeof body !== "object") return null;
   const refusal = body as { error?: unknown; message?: unknown; installUrl?: unknown };
   const reason = refusalReason(body);
@@ -946,8 +869,6 @@ function surgeRefusal(body: unknown): CommandError | null {
     { reason },
   );
 }
-
-const GITHUB_UNREADABLE_MESSAGE = "GitHub could not be read just now; try again.";
 
 export function serverMessage(message: unknown): string | null {
   if (typeof message !== "string") return null;
@@ -1826,117 +1747,6 @@ export async function listMergeQueueEntries(
     );
   }
   return entries;
-}
-
-async function queueMutation(
-  route: string,
-  failLabel: string,
-  cfg?: Config,
-  opts: { githubUnreadableRefusal?: boolean } = {},
-): Promise<unknown> {
-  const resolved = cfg ?? (await loadConfig());
-  const { status, body, retryAfterSeconds } = await apiFetch(resolved, route, {
-    method: "POST",
-    json: {},
-  });
-  if (status === 429) {
-    throw new CommandError(
-      rateLimitedMessage(retryAfterSeconds),
-      REVIEW_EXIT.rate_limited,
-      "rate_limited",
-      { retryAfterSeconds },
-    );
-  }
-  if (status === 404) {
-    const error = (body as { error?: unknown } | null)?.error;
-    if (error === "stack_not_found") {
-      throw new CommandError("Stack not found", 1, "stack_not_found");
-    }
-    if (error === "entry_not_found") {
-      throw new CommandError("Merge queue entry not found", 1, "entry_not_found");
-    }
-    throw new CommandError(
-      "Merge queue API is not available on this server yet. Deploy the API update or use the dashboard.",
-    );
-  }
-  if (status === 403) {
-    const refusal = body as { error?: unknown; message?: unknown } | null;
-    const errCode = typeof refusal?.error === "string" && refusal.error.trim() ? refusal.error.trim() : undefined;
-    throw new CommandError(
-      serverMessage(refusal?.message) ?? `${failLabel}: forbidden`,
-      1,
-      "forbidden",
-      errCode && errCode !== "forbidden" ? { reason: errCode } : undefined,
-    );
-  }
-  if (status === 409) {
-    const refusal = body as { error?: unknown; message?: unknown; entry?: { state?: unknown } } | null;
-    if (
-      (refusal?.error === "conflict_unchanged" ||
-        refusal?.error === "ci_failed" ||
-        refusal?.error === "vortex_not_green") &&
-      typeof refusal.message === "string"
-    ) {
-      throw new CommandError(refusal.message, 1, refusal.error);
-    }
-    if (refusal?.error === "already_finished") {
-      const state = typeof refusal.entry?.state === "string" && refusal.entry.state.trim() ? refusal.entry.state.trim() : null;
-      throw new CommandError(
-        `${failLabel} (HTTP 409): ${serverMessage(refusal.message) ?? (state ? `already_finished (${state})` : "already_finished")}`,
-        1,
-        "already_finished",
-        state ? { reason: state } : undefined,
-      );
-    }
-  }
-  if (status === 503) {
-    const refusal = body as { error?: unknown; message?: unknown } | null;
-    if (refusal?.error === "review_unreadable" && typeof refusal.message === "string") {
-      throw new CommandError(refusal.message);
-    }
-  }
-  if (
-    opts.githubUnreadableRefusal &&
-    status === 503 &&
-    (body as { error?: unknown } | null)?.error === "github_unreadable"
-  ) {
-    throw new CommandError(
-      serverMessage((body as { message?: unknown }).message) ?? GITHUB_UNREADABLE_MESSAGE,
-      1,
-      "github_unreadable",
-    );
-  }
-  if (status < 200 || status >= 300) {
-    const surge = surgeRefusal(body);
-    if (surge) throw surge;
-    throw new CommandError(`${failLabel} (HTTP ${status}): ${JSON.stringify(body)}`);
-  }
-  return body;
-}
-
-/** Enqueue a stack for verified landing. */
-export async function enqueueStack(
-  stackId: string,
-  cfg?: Config,
-): Promise<unknown> {
-  return queueMutation(
-    `/api/v1/stacks/${encodeURIComponent(stackId)}/enqueue`,
-    "Failed to add stack to merge queue",
-    cfg,
-    { githubUnreadableRefusal: true },
-  );
-}
-
-/** Cancel a live merge-queue entry by entry id. */
-export async function cancelMergeQueueEntry(
-  entryId: string,
-  cfg?: Config,
-): Promise<unknown> {
-  return queueMutation(
-    `/api/v1/stacks/queue/${encodeURIComponent(entryId)}/cancel`,
-    "Failed to remove merge queue entry",
-    cfg,
-  );
 }
 
 /** Recently reviewed branches/threads (Bearer GET /api/v1/threads). */

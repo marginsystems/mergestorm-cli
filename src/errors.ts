@@ -54,6 +54,7 @@ export type CommandErrorCode =
   | "members_remaining"
   | "entry_not_found"
   | "already_finished"
+  | "already_testing"
   | "forbidden"
   | "conflict_unchanged"
   | "ci_failed"

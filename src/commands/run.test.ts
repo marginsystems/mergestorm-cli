@@ -229,6 +229,7 @@ test("options are read before --, and everything after it is the command", () =>
     help: false,
     command: "npm test -- --json 'a b'",
     slots: 4,
+    machine: "linux",
     sizeGiven: true,
     setup: "make deps",
     env: ["CI", "TOKEN"],
@@ -240,6 +241,9 @@ test("options are read before --, and everything after it is the command", () =>
   const plain = parseRunArgs(["--", "npm test && echo ok"]);
   assert.deepEqual([plain.command, plain.slots, plain.setup, plain.timeoutSeconds, plain.waitSeconds], ["npm test && echo ok", 2, null, 3600, 1800]);
   assert.equal(parseRunArgs(["--no-setup", "--", "ls"]).setup, false);
+  const nvidia = parseRunArgs(["--size", "nvidia", "--", "ls"]);
+  assert.deepEqual([nvidia.slots, nvidia.machine, nvidia.sizeGiven], [2, "nvidia", true]);
+  assert.throws(() => parseRunArgs(["--size", "huge", "--", "ls"]), /--size is large \(4 vCPU\), full \(8 vCPU\) or nvidia \(Windows with an NVIDIA L4, 4 vCPU\)/);
   for (const args of [[], ["--"], ["npm", "test"], ["--size", "huge", "--", "ls"], ["--env", "A=b", "--", "ls"], ["--timeout", "0", "--", "ls"], ["--timeout", "1.5", "--", "ls"], ["--fetch", "--", "ls"], ["--nope", "--", "ls"], ["--setup", "a", "--no-setup", "--", "ls"]]) {
     assert.throws(() => parseRunArgs(args), (error: unknown) => error instanceof CommandError && error.exitCode === 2, args.join(" "));
   }
@@ -584,6 +588,38 @@ test("a box of another size is named only when a size was asked for", async (t) 
   const silent = start(box, root, ["--", "true"]);
   await silent.done;
   assert.equal(silent.text.err, "");
+});
+
+test("a worktree has a Linux box and an NVIDIA box, each with its own key", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  assert.equal(await start(box, root, ["--", "true"]).done, 0);
+  box.boxFields = { machine: "nvidia" };
+  const nvidia = start(box, root, ["--size", "nvidia", "--", "cat a.txt"]);
+  assert.equal(await nvidia.done, 0);
+  assert.deepEqual([nvidia.text.out, nvidia.text.err], ["a", ""]);
+  const [linux, card] = box.requests as [Record<string, unknown>, Record<string, unknown>];
+  assert.deepEqual(Object.keys(linux).sort(), ["label", "size", "workspace_key"]);
+  assert.deepEqual([card.size, card.machine, card.label], [2, "nvidia", linux.label]);
+  assert.match(String(card.workspace_key), /^[0-9a-f]{64}$/);
+  assert.notEqual(card.workspace_key, linux.workspace_key);
+});
+
+test("a server or an account without NVIDIA machines runs nothing", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const older = start(box, root, ["--size", "nvidia", "--", "touch ran-here"]);
+  assert.equal(await older.done, 75);
+  assert.match(older.text.err, /The server has no NVIDIA machines yet[\s\S]*the command did not run/);
+  assert.deepEqual(box.calls, ["POST /", "POST /:id/stop"]);
+  box.intercept = (_call, res) => {
+    res.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ error: "nvidia_not_available" }));
+    return true;
+  };
+  const refused = start(box, root, ["--size", "nvidia", "--", "touch ran-here"]);
+  assert.equal(await refused.done, 75);
+  assert.match(refused.text.err, /Machines with an NVIDIA card are not available on this account\.[\s\S]*the command did not run/);
+  assert.equal(box.runs.size, 0);
 });
 
 test("the installed command passes on a real Ctrl-C and exits with the command's code", async (t) => {

@@ -177,6 +177,53 @@ describe("queue commands", { concurrency: false }, () => {
     ]);
   });
 
+  test("mg queue front posts the stack of an entry id or a stack id", async () => {
+    configureApi();
+    const front = `https://api.example.test/api/v1/stacks/${stackId}/queue-front`;
+    for (const id of [entryId, stackId]) {
+      const posted: string[] = [];
+      globalThis.fetch = async (input, init) => {
+        if (init?.method !== "POST") return Response.json({ entries: [{ ...entry, state: "queued" }] });
+        posted.push(String(input));
+        assert.deepEqual(JSON.parse(String(init.body)), {});
+        return Response.json({ entry: { ...entry, state: "queued", frontRank: -1 } });
+      };
+      const body = await captureJson(() => cmdQueue(["front", id, "--json"])) as { entry: { frontRank: number } };
+      assert.equal(body.entry.frontRank, -1);
+      const said = strip(await captureLines(() => cmdQueue(["front", id])));
+      assert.match(said, new RegExp(`Moved ${stackId} to the front of the merge queue. It is tested next, by itself`));
+      assert.deepEqual(posted, [front, front]);
+    }
+  });
+
+  test("mg queue front says why an entry stays where it is", async () => {
+    configureApi();
+    const refusals = [
+      [409, { error: "already_testing", message: "The merge queue is already testing it, so it stays where it is.", entry }, "already_testing", /front of the merge queue: The merge queue is already testing it, so it stays where it is\.$/],
+      [409, { error: "already_finished", entry: { ...entry, state: "landed" } }, "already_finished", /already_finished \(landed\)/],
+      [404, { error: "entry_not_found" }, "entry_not_found", /^Merge queue entry not found$/],
+    ] as const;
+    for (const [status, refusal, code, words] of refusals) {
+      globalThis.fetch = async (_input, init) =>
+        init?.method === "POST" ? Response.json(refusal, { status }) : Response.json({ entries: [entry] });
+      await assert.rejects(
+        () => cmdQueue(["front", stackId, "--json"]),
+        (err: unknown) => err instanceof CommandError && err.code === code && words.test(err.message),
+      );
+    }
+    await assert.rejects(() => cmdQueue(["front"]), /usage: mergestorm queue front <entry-id\|stack-id>/);
+    await assert.rejects(() => cmdQueue(["front", stackId, "extra"]), /usage: mergestorm queue front <entry-id\|stack-id>/);
+  });
+
+  test("the list says that a queued entry was moved until the queue gives the reason it runs alone", () => {
+    const moved = { ...entry, state: "queued" as const, waitReason: null, movedToFront: true };
+    const alone = { kind: "moved_to_front", text: "Will run alone: it was moved to the front, so it is tested by itself" };
+    assert.deepEqual(buildQueueListLines([moved]).map(strip).slice(1), ["      Moved to the front"]);
+    assert.deepEqual(buildQueueListLines([{ ...moved, alone }]).map(strip).slice(1), [`      ${alone.text}`]);
+    assert.equal(buildQueueListLines([{ ...moved, state: "running" }]).length, 1);
+    assert.equal(buildQueueListLines([{ ...moved, movedToFront: false }]).length, 1);
+  });
+
   test("mg queue add maps a 404 stack_not_found error", async () => {
     configureApi();
     globalThis.fetch = async (input, init) => {

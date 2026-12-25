@@ -344,10 +344,11 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "queue",
-    summary: "Merge queue: list, add a stack, or remove an entry",
+    summary: "Merge queue: list, add a stack, move it to the front, or remove an entry",
     usage: [
       "mergestorm queue [list] [--json]  List live and recent bounced merge-queue entries",
       "mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing",
+      "mergestorm queue front <entry-id|stack-id> [--json]  Move a queued stack to the front",
       "mergestorm queue rm <entry-id|stack-id> [--json]  Remove a live queue entry",
     ],
     async run(args) {

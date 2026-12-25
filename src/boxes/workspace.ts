@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mergestormHome } from "../config.js";
+import type { BoxMachine } from "./box-api.js";
 import { gitText } from "./git-run.js";
 
 const LABEL_LIMIT = 200;
@@ -40,6 +41,11 @@ export async function machineId(home = mergestormHome()): Promise<string> {
 
 export async function workspaceKey(root: string, home?: string): Promise<string> {
   return createHash("sha256").update(`${await machineId(home)}\n${root}`).digest("hex");
+}
+
+export async function boxKey(root: string, machine: BoxMachine, home?: string): Promise<string> {
+  const key = await workspaceKey(root, home);
+  return machine === "linux" ? key : createHash("sha256").update(`${key}\n${machine}`).digest("hex");
 }
 
 export async function workspaceLabel(root: string): Promise<string> {

@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.92`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.93`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.92                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.93                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.92: queue names the CI job it waits for            │
+│       ▀       New in v0.3.93: queue front moves a PR ahead                   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -111,6 +111,7 @@ mergestorm issue wait <n>       Wait for the next Vortex verdict; exits 0 once a
 mergestorm issue watch <n>      Background issue wait: silent, then one MS-ISSUE READY / POINTS / STALLED line
 mergestorm queue [list] [--json]  List live and recent bounced merge-queue entries
 mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing
+mergestorm queue front <entry-id|stack-id> [--json]  Move a queued stack to the front of the merge queue (operator-requested)
 mergestorm queue rm <entry-id|stack-id> [--json]  Cancel a live merge-queue entry (operator-requested; turns Auto land off)
 mergestorm stack create [name]  New local stack layer (optional `--onto` / `--trunk` / `--extend` and policy flags)
 mergestorm stack submit         Push layers, open PRs (with `gh` when it is signed in, else through the Surge App), register via adopt (optional `--extend`, `--server-side`, policy flags)
@@ -293,13 +294,14 @@ mergestorm run -- "npm run build && npm test"        # one quoted argument is a 
 mergestorm run --size full --timeout 1800 -- npm run test:e2e
 mergestorm run --env API_TOKEN --fetch 'coverage/**' -- npm run coverage
 mergestorm box list
-mergestorm box stop                                  # end this worktree's machine now
+mergestorm box stop                                  # end this worktree's machines now
 ```
 
 - **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Ignored files are never sent. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
 - **Where it runs.** Each worktree has its own box, which stays warm between runs, so installed dependencies and build output are still there. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
-- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
+- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
 - **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
+- **A real graphics card.** `--size nvidia` runs the command on Windows with an NVIDIA L4 and 4 vCPU, to measure or look at WebGL and WebGPU pages. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
 - **Stopping.** The first Ctrl-C (or SIGTERM) stops the command and keeps printing until it ends. A second one kills it and exits at once.
 - **`--json`** prints a summary (`box_id`, `exit_code`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. stdout stays the command's own.
 

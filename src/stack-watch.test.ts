@@ -1547,11 +1547,11 @@ test("a queued entry waiting its turn in a queue that keeps moving is a wait, no
   assert.equal(moving.status, "in_progress");
   assert.equal(moving.blocker, null);
   assert.equal(moving.queueWait?.text,
-    `Queued 67m in the merge queue, behind 2 older queued entries; the queue last moved 1m ago (last note: ${note})`);
+    `Queued 67m in the merge queue, behind 2 queued entries; the queue last moved 1m ago (last note: ${note})`);
 
   const idle = stackBlockers(stack(), [held(46)], {}, QUEUE_NOW);
   assert.equal(idle.repair?.kind, "queue_stalled");
-  assert.match(idle.attention?.blocker ?? "", /^Merge queue stuck: Queued 67m in the merge queue, behind 2 older queued entries; the queue last moved 46m ago/);
+  assert.match(idle.attention?.blocker ?? "", /^Merge queue stuck: Queued 67m in the merge queue, behind 2 queued entries; the queue last moved 46m ago/);
   assert.match(idle.repair?.steps ?? "", new RegExp(`the queue last claimed or finished an entry at ${minutesBefore(46)}`));
 });
 

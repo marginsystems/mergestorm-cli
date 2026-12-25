@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { machineId, workspaceKey, workspaceLabel } from "./workspace.js";
+import { boxKey, machineId, workspaceKey, workspaceLabel } from "./workspace.js";
 
 function folder(t: TestContext): string {
   const dir = mkdtempSync(path.join(tmpdir(), "mg-workspace-"));
@@ -30,6 +30,13 @@ test("the key is a sha256 of the saved id and the worktree's path", async (t) =>
   const id = readFileSync(path.join(home, "box-machine-id"), "utf8").trim();
   assert.equal(key, createHash("sha256").update(`${id}\n/work/one`).digest("hex"));
   assert.notEqual(await workspaceKey("/work/two", home), key);
+});
+
+test("a Linux box keeps the worktree's key and an NVIDIA box has one of its own", async (t) => {
+  const home = folder(t);
+  const key = await workspaceKey("/work/one", home);
+  assert.equal(await boxKey("/work/one", "linux", home), key);
+  assert.equal(await boxKey("/work/one", "nvidia", home), createHash("sha256").update(`${key}\nnvidia`).digest("hex"));
 });
 
 test("the label names the worktree's folder and the repository's", async (t) => {

@@ -37,11 +37,9 @@ export {
   adoptStack,
   accountLabel,
   apiFetch,
-  cancelMergeQueueEntry,
   devicePost,
   dismissPrFindings,
   dismissThreadsLine,
-  enqueueStack,
   ensureLandPr,
   ensureUpperPark,
   getEnrichedStack,
@@ -185,6 +183,7 @@ export {
   type ReviewJobRow,
 } from "../ui/job-envelope.js";
 
+export { cancelMergeQueueEntry, enqueueStack } from "../merge-queue-api.js";
 export { discoverTrunk } from "../git-stack.js";
 
 export { parseGithubOriginRepo } from "../git.js";
@@ -298,7 +297,8 @@ export {
 } from "../web-api.js";
 
 export { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
-export { worktreeBox } from "../commands/box.js";
+export { boxKey } from "../boxes/workspace.js";
+export { stopEach, worktreeBoxes } from "../commands/box.js";
 export {
   BOX_SIZES,
   boxFailureText,

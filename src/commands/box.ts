@@ -1,13 +1,13 @@
 import { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
 import { findWorktree } from "../boxes/snapshot.js";
-import { workspaceKey } from "../boxes/workspace.js";
+import { boxKey } from "../boxes/workspace.js";
 import { loadConfig, type Config } from "../config.js";
 import { CommandError, REVIEW_EXIT, plainServerText } from "../errors.js";
 import { boxFailureText } from "./run.js";
 
 export const BOX_USAGE = [
   "mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees",
-  "mergestorm box stop [<id>]      Stop this worktree's machine, or the one named",
+  "mergestorm box stop [<id>]      Stop this worktree's machines, or the one named",
 ];
 
 const VCPUS_PER_SLOT = 2;
@@ -39,7 +39,7 @@ export function formatBoxes(boxes: Box[], now: number): string {
       plainServerText(box.id),
       plainServerText(box.label),
       plainServerText(box.state === "waiting" && box.waiting_for ? `waiting (${box.waiting_for})` : box.state),
-      `${box.size * VCPUS_PER_SLOT} vCPU`,
+      box.machine === "nvidia" ? "NVIDIA L4" : `${box.size * VCPUS_PER_SLOT} vCPU`,
       ageLabel(box.requested_at, now),
     ]),
   ];
@@ -47,28 +47,41 @@ export function formatBoxes(boxes: Box[], now: number): string {
   return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column]!)).join("  ").trimEnd()).join("\n");
 }
 
-export async function worktreeBox(api: BoxApi, cwd: string): Promise<Box | null> {
+export async function worktreeBoxes(api: BoxApi, cwd: string): Promise<Box[]> {
   const { root } = await findWorktree(cwd);
-  const key = await workspaceKey(root);
-  return (await api.list()).find((box) => box.workspace_key === key) ?? null;
+  const keys = [await boxKey(root, "linux"), await boxKey(root, "nvidia")];
+  return (await api.list()).filter((box) => keys.includes(box.workspace_key));
+}
+
+export type StopResult<T> = { stopped: T[]; failed: { box: T; reason: string }[] };
+
+export async function stopEach<T extends { id: string }>(api: BoxApi, boxes: T[], signal?: AbortSignal): Promise<StopResult<T>> {
+  const answers = await Promise.allSettled(boxes.map((box) => api.stop(box.id, signal)));
+  const result: StopResult<T> = { stopped: [], failed: [] };
+  answers.forEach((answer, at) => {
+    const box = boxes[at]!;
+    if (answer.status === "fulfilled") result.stopped.push(box);
+    else result.failed.push({ box, reason: boxFailureText(answer.reason) });
+  });
+  return result;
 }
 
 async function stopBoxes(args: string[], api: BoxApi, deps: BoxDeps, print: (line: string) => void): Promise<void> {
-  const stop = async (id: string, label: string) => {
-    await api.stop(id);
-    print(`Stopped ${plainServerText(label)}`);
-  };
   if (args.includes("--all")) throw usage("--all was removed, because it also stopped the machines of other sessions. Nothing was stopped");
   if (args.length > 1) throw usage("name one box");
   const [target] = args;
   if (target?.startsWith("-")) throw usage(`unknown option ${target}`);
   if (target) {
-    await stop(target, target);
+    await api.stop(target);
+    print(`Stopped ${plainServerText(target)}`);
     return;
   }
-  const mine = await worktreeBox(api, deps.cwd ?? process.cwd());
-  if (mine) await stop(mine.id, `${mine.id} (${mine.label})`);
-  else print("This worktree has no box.");
+  const mine = await worktreeBoxes(api, deps.cwd ?? process.cwd());
+  const name = (box: Box) => plainServerText(`${box.id} (${box.label}${box.machine === "nvidia" ? ", NVIDIA L4" : ""})`);
+  if (mine.length === 0) print("This worktree has no box.");
+  const { stopped, failed } = await stopEach(api, mine);
+  for (const box of stopped) print(`Stopped ${name(box)}`);
+  if (failed.length) throw new CommandError(failed.map(({ box, reason }) => `Did not stop ${name(box)}: ${reason}`).join("\n"));
 }
 
 export async function cmdBox(args: string[], deps: BoxDeps = {}): Promise<void> {

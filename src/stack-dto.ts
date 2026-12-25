@@ -802,7 +802,7 @@ export type MergeQueueEntryDto = {
   owner: string;
   repo: string;
   state: MergeQueueEntryState;
-  /** 1-based FIFO among this user's live entries; `0` on bounced history rows (MQ-7). */
+  /** 1-based place among this user's live entries; `0` on bounced history rows (MQ-7). */
   position: number;
   waitReason: string | null;
   bounceReason: string | null;
@@ -825,6 +825,7 @@ export type MergeQueueEntryDto = {
   aheadInRepo?: MergeQueueAheadDto | null;
   repoQueue?: MergeQueueRepoQueueDto | null;
   alone?: MergeQueueAloneDto | null;
+  movedToFront?: boolean;
 };
 
 export type StackBlocker = {

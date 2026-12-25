@@ -317,6 +317,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.92": [
     "queue names the CI job it waits for",
   ],
+  "0.3.93": [
+    "queue front moves a PR ahead",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

@@ -1,10 +1,6 @@
-import {
-  cancelMergeQueueEntry,
-  enqueueStack,
-  listMergeQueueEntries,
-  type MergeQueueEntryDto,
-} from "../api.js";
+import { listMergeQueueEntries, type MergeQueueEntryDto } from "../api.js";
 import { loadConfig } from "../config.js";
+import { cancelMergeQueueEntry, enqueueStack, moveStackToQueueFront } from "../merge-queue-api.js";
 import { ownPrInWaitReason } from "../queue-wait-reason.js";
 import { CommandError } from "../errors.js";
 import { queueEntryNote } from "../stack-queue-wait.js";
@@ -44,10 +40,13 @@ function colorQueueGlyph(state: string, glyph: string): string {
 export const QUEUE_USAGE = `usage:
   mergestorm queue [list] [--json]
   mergestorm queue add <stack-id> [--json]
+  mergestorm queue front <entry-id|stack-id> [--json]
   mergestorm queue rm <entry-id|stack-id> [--json]
 
-  queue lists live and recent bounced merge-queue entries. rm prefers an entry id; a live
-  stack id is resolved to its queue entry before cancellation.`;
+  queue lists live and recent bounced merge-queue entries. front moves a queued stack ahead of
+  every other queued stack of its repository: nothing that is being tested stops, and it is
+  tested next, by itself. rm prefers an entry id; a live stack id is resolved to its queue
+  entry before cancellation.`;
 
 function positionalArgs(args: string[]): string[] {
   const unknown = args.filter(
@@ -80,6 +79,13 @@ export function resolveQueueEntryId(
   return stackEntry?.id ?? idOrStackId;
 }
 
+export function resolveQueueStackId(
+  idOrStackId: string,
+  entries: readonly MergeQueueEntryDto[],
+): string {
+  return entries.find((candidate) => candidate.id === idOrStackId)?.stackId ?? idOrStackId;
+}
+
 export function buildQueueListLines(
   entries: readonly MergeQueueEntryDto[],
   fullStackId = false,
@@ -93,7 +99,7 @@ export function buildQueueListLines(
     ];
   }
   return entries.flatMap((entry) => {
-    const alone = entry.alone?.text ?? null;
+    const alone = entry.alone?.text ?? (entry.state === "queued" && entry.movedToFront ? "Moved to the front" : null);
     const reason = entry.bounceDetail
       ? mergeQueueBounceLabel(entry)
       : queueEntryNote(entry, nowMs) ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
@@ -186,6 +192,22 @@ async function addQueue(args: string[], asJson: boolean): Promise<void> {
   ]);
 }
 
+async function frontQueue(args: string[], asJson: boolean): Promise<void> {
+  const usage = "usage: mergestorm queue front <entry-id|stack-id> [--json]";
+  const requested = requireIdentifier(args[0], usage);
+  if (args.length > 1) throw new CommandError(usage, 2, "usage");
+  const cfg = await loadConfig();
+  const stackId = resolveQueueStackId(requested, await listMergeQueueEntries(cfg));
+  const body = await moveStackToQueueFront(stackId, cfg);
+  if (asJson) {
+    console.log(JSON.stringify(body, null, 2));
+    return;
+  }
+  await present("Merge queue", [
+    ansi.brightGreen(`  Moved ${stackId} to the front of the merge queue. It is tested next, by itself`),
+  ]);
+}
+
 async function removeQueue(args: string[], asJson: boolean): Promise<void> {
   const requested = requireIdentifier(
     args[0],
@@ -239,6 +261,10 @@ export async function cmdQueue(
   }
   if (sub === "add") {
     await addQueue(positional.slice(1), asJson);
+    return;
+  }
+  if (sub === "front") {
+    await frontQueue(positional.slice(1), asJson);
     return;
   }
   if (sub === "rm" || sub === "remove") {

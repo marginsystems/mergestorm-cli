@@ -14,7 +14,7 @@ import {
   type StackWatchCursor,
   type StackWatchEnvelope,
 } from "./stack-watch.js";
-import { LandedQueueReadError } from "./api.js";
+import { apiFetch, LandedQueueReadError } from "./api.js";
 import { encodeCiFailureSeen } from "./stack-blockers.js";
 import { stackWatchObligation } from "./stack-watch-obligation.js";
 import type { StackDto, StackLayerDto } from "./stack-dto.js";
@@ -176,6 +176,21 @@ test("stack watch rides out timeouts and 5xx reads, backing off, and keeps watch
   assert.equal(result.outcome, "landed");
   assert.deepEqual(lines.filter((line) => line.includes("failed")), []);
   assert.deepEqual(sleeps, [15_000, 30_000, 60_000, 60_000, 60_000]);
+});
+
+test("stack watch reads again after a request whose answer never ends, and goes on to its result", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => ({ text: () => new Promise(() => {}) }));
+  let polls = 0;
+  const { run, lines } = harness([], {
+    poll: async () => {
+      polls += 1;
+      if (polls === 1) await apiFetch({ apiKey: "msk_live_test", ignoreEnv: true }, "/api/v1/stacks/enrich", { timeoutMs: 20 });
+      return envelope({}, "landed");
+    },
+  });
+  assert.equal((await run).outcome, "landed");
+  assert.equal(polls, 2);
+  assert.deepEqual(lines.filter((line) => line.includes("failed")), []);
 });
 
 test("stack watch reports a failed read once transient failures have lasted fifteen minutes", async () => {

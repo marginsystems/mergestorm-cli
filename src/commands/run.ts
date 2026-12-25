@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
-import { BoxApiError, createBoxApi, type BoxApi, type BoxSlots, type SetupChoice } from "../boxes/box-api.js";
+import { BoxApiError, createBoxApi, type BoxApi, type BoxMachine, type BoxSlots, type SetupChoice } from "../boxes/box-api.js";
 import { fetchFiles } from "../boxes/fetch-files.js";
 import { patternFromRoot } from "../boxes/file-pattern.js";
 import { OutputClosedError, exitCodeOf, followRun } from "../boxes/follow-run.js";
@@ -10,7 +10,7 @@ import { systemClock, withRetry, type Clock } from "../boxes/retry.js";
 import { shellCommand } from "../boxes/shell-command.js";
 import { findWorktree, takeSnapshot, type Snapshot } from "../boxes/snapshot.js";
 import { syncSource } from "../boxes/sync.js";
-import { workspaceKey, workspaceLabel } from "../boxes/workspace.js";
+import { boxKey, workspaceLabel } from "../boxes/workspace.js";
 import { loadConfig, type Config } from "../config.js";
 import { CommandError, NO_BOX_RESULT_EXIT, REVIEW_EXIT, plainServerText } from "../errors.js";
 
@@ -18,7 +18,7 @@ export const RUN_USAGE = [
   "mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer",
   "  Sends the worktree as it is now, uncommitted changes included; ignored files stay here, and a secret file (.env, a private key) goes only as HEAD has it",
   "  Prints the command's output as it arrives and exits with its exit code; one machine per worktree, kept warm between runs",
-  "  [--size large|full] 4 or 8 vCPU (default large)  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 1800)",
+  "  [--size large|full|nvidia] 4 vCPU (default), 8 vCPU, or Windows with an NVIDIA L4 and 4 vCPU  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 1800)",
   "  [--setup <command>] replaces the automatic dependency install, [--no-setup] skips it",
   "  [--env NAME]… passes this variable's local value",
   "  [--fetch <pattern>]… brings back files the command wrote, relative to this folder; * ? and ** (dist/**)",
@@ -26,7 +26,11 @@ export const RUN_USAGE = [
   "  Exits 75 when the command did not run or its result is unknown, 124 on --timeout; it never runs the command on this computer",
 ];
 
-export const BOX_SIZES = { large: 2, full: 4 } as const satisfies Record<string, BoxSlots>;
+export const BOX_SIZES = {
+  large: { slots: 2, machine: "linux" },
+  full: { slots: 4, machine: "linux" },
+  nvidia: { slots: 2, machine: "nvidia" },
+} as const satisfies Record<string, { slots: BoxSlots; machine: BoxMachine }>;
 const VCPUS_PER_SLOT = 2;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const KILL_WAIT_MS = 2000;
@@ -37,6 +41,7 @@ const NAMED_FILES = 5;
 export type RunOptions = {
   command: string;
   slots: BoxSlots;
+  machine: BoxMachine;
   sizeGiven: boolean;
   setup: SetupChoice;
   env: string[];
@@ -48,7 +53,7 @@ export type RunOptions = {
 export type ParsedRunArgs = RunOptions & { help: boolean; json: boolean };
 
 export function runOptions(command: string): RunOptions {
-  return { command, slots: BOX_SIZES.large, sizeGiven: false, setup: null, env: [], timeoutSeconds: 3600, waitSeconds: 1800, fetch: [] };
+  return { command, ...BOX_SIZES.large, sizeGiven: false, setup: null, env: [], timeoutSeconds: 3600, waitSeconds: 1800, fetch: [] };
 }
 
 function isBoxSize(name: string): name is keyof typeof BOX_SIZES {
@@ -80,9 +85,8 @@ export function parseRunArgs(args: string[]): ParsedRunArgs {
     };
     if (flag === "--size") {
       const size = value();
-      if (!isBoxSize(size)) throw usage("--size is large (4 vCPU) or full (8 vCPU)");
-      parsed.slots = BOX_SIZES[size];
-      parsed.sizeGiven = true;
+      if (!isBoxSize(size)) throw usage("--size is large (4 vCPU), full (8 vCPU) or nvidia (Windows with an NVIDIA L4, 4 vCPU)");
+      Object.assign(parsed, BOX_SIZES[size], { sizeGiven: true });
     } else if (flag === "--setup") {
       parsed.setup = value();
       setupFlags += 1;
@@ -212,7 +216,13 @@ async function within(clock: Clock, ms: number, work: Promise<unknown>): Promise
 async function prepareBox(session: Session, snapshot: Snapshot): Promise<string> {
   const { parsed, api, clock, interrupts, progress, say } = session;
   const signal = interrupts.beforeRunSignal;
-  const workspace = { workspace_key: await workspaceKey(snapshot.root), label: await workspaceLabel(snapshot.root), size: parsed.slots };
+  const { machine } = parsed;
+  const workspace = {
+    workspace_key: await boxKey(snapshot.root, machine),
+    label: await workspaceLabel(snapshot.root),
+    size: parsed.slots,
+    ...(machine === "linux" ? {} : { machine }),
+  };
   for (let attempt = 1; ; attempt += 1) {
     try {
       const box = await timed(clock, (taken) => (progress.waitingSeconds += taken), () =>
@@ -327,6 +337,7 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
 
 export function boxFailureText(error: unknown): string {
   if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm machines are not available on this account yet.";
+  if (error instanceof BoxApiError && error.code === "nvidia_not_available") return "Machines with an NVIDIA card are not available on this account.";
   if (error instanceof BoxApiError && error.code === "too_many_boxes") {
     const reason = error.message === error.code ? "This account has no room for another Mergestorm machine." : error.message;
     return `${reason} See them with \`mergestorm box list\`. Other sessions may be using them: stop one with \`mergestorm box stop <id>\` only if it is yours.`;
