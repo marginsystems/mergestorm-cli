@@ -11,6 +11,7 @@ import {
 import { visibleWidth } from "../ui/width.js";
 import {
   buildQueueListLines,
+  buildQueueListWithAdvice,
   cmdQueue,
   QUEUE_USAGE,
   resolveQueueEntryId,
@@ -77,6 +78,25 @@ const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
 const strip = (s: string): string => s.replace(STRIP_ANSI, "");
 
 describe("queue commands", { concurrency: false }, () => {
+  test("a row that runs alone says why on its own line", () => {
+    const alone = { kind: "no_other_ready", text: "Running alone: no other pull request is ready" };
+    const [plain] = buildQueueListLines([entry]);
+    assert.deepEqual(buildQueueListLines([{ ...entry, alone }]).map(strip), [strip(plain!), `      ${alone.text}`]);
+    const held = "held out of batches: is a multi-PR stack; runs alone once the 1 older entry ahead of it has landed or bounced";
+    const queued = { ...entry, state: "queued" as const, waitReason: held };
+    assert.match(buildQueueListLines([queued]).join("\n"), /held out of batches/);
+    assert.doesNotMatch(buildQueueListLines([{ ...queued, alone }]).join("\n"), /held out of batches/);
+  });
+
+  test("a live row with no note names the CI job it waits for", () => {
+    const now = Date.parse("2026-12-24T21:18:00Z");
+    const checks = [{ name: "CI scope", state: "queued" as const, startedAt: "2026-12-24T21:02:00Z", completedAt: null }];
+    const live = { ...entry, state: "running" as const, waitReason: null, ci: { sha: "abc", observedAt: "2026-12-24T21:17:00Z", checks } };
+    assert.match(strip(buildQueueListLines([live], false, now)[0]!), /waiting on "CI scope", queued for 16m \(0 of 1 checks passed\)/);
+    assert.match(strip(buildQueueListLines([{ ...live, waitReason: "updating #42 from main" }], false, now)[0]!), /updating #42 from main/);
+    assert.doesNotMatch(strip(buildQueueListLines([{ ...live, state: "queued" }], false, now)[0]!), /CI scope/);
+  });
+
   test("mg queue help describes live and bounced entries", async () => {
     const out = await captureLines(() => cmdQueue(["--help"]));
     assert.equal(out, QUEUE_USAGE);
@@ -372,6 +392,24 @@ describe("queue commands", { concurrency: false }, () => {
     const withBounce = strip(buildQueueListLines([bounced]).join("\n"));
     assert.match(withBounce, /unit broke/);
     assert.match(withBounce, /×\s+bounced/);
+  });
+
+  test("the queue list names the PR an entry waits for, and does not take it for the entry's own PR", () => {
+    const [row] = buildQueueListLines([{ ...entry, state: "queued", waitReason: "waits for the next batch: kept apart from #12" }]).map(strip);
+    assert.match(row!, /waits for the next batch: kept apart from #12$/);
+    assert.equal(row!.match(/#12/g)?.length, 1);
+  });
+
+  test("the queue list puts the stewardess's advice under its entry, within the width of the list", () => {
+    const text = "Keep apart from #12 and #15: both change the function that claims the next entry. Goes well with #14: two parts of one export.";
+    const advised = { ...entry, state: "queued" as const, stewardess: { text, at: "2026-12-24T20:00:00Z" } };
+    const lines = buildQueueListWithAdvice([advised, entry]).map(strip);
+    assert.match(lines[0]!, /○\s+queued/);
+    assert.match(lines[lines.length - 1]!, /◐\s+waiting/);
+    const said = lines.slice(1, -1);
+    assert.ok(said.length > 1 && said.every((line) => line.startsWith("      ") && visibleWidth(line) <= 80), said.join("\n"));
+    assert.equal(said.map((line) => line.trim()).join(" "), `Stewardess: ${text}`);
+    assert.deepEqual(buildQueueListWithAdvice([]), buildQueueListLines([]));
   });
 
   test("mg queue list opens the Queue tabs browser when canBrowse", async () => {

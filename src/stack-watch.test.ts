@@ -167,6 +167,17 @@ test("a ci_failure bounce waits while its failed check is rerun on the same head
     batch: { id: "batch", withPrNumbers: [43] } }, verifyHeadSha: HEAD });
   const batched = stackBlockers(stack([layer({ ciStatus: "success", checks: green })]), [batchBounce]);
   assert.equal(batched.attention?.bounceKind, "ci_failure");
+  const proof = "In merge queue batch 0a1b2c3d, Workspace tests failed twice with #42 (https://github.com/o/r/runs/7) and passed on the same batch without it (https://github.com/o/r/runs/9)";
+  const provenBounce = (headSha: string) => bounce({ verifyHeadSha: HEAD, bounceDetail: {
+    kind: "ci_failure", headSha, failingCheck: "Workspace tests", message: proof,
+    batch: { id: "batch", withPrNumbers: [43, 44], failedUrl: "https://github.com/o/r/runs/7", passedUrl: "https://github.com/o/r/runs/9" } } });
+  const proven = stackBlockers(stack([layer({ ciStatus: "success", checks: green })]), [provenBounce(HEAD)]);
+  assert.equal(proven.attention?.blocker, "CI failed — Workspace tests in a merge queue batch with #43, #44, passed without this PR");
+  const provenSteps = proven.repair?.kind === "ci_failure" ? proven.repair.steps : "";
+  assert.ok(provenSteps.startsWith(`${proof}. The PR's own CI may be green`), provenSteps);
+  assert.match(provenSteps, /--job 7 --log-failed\), reproduce it on \S+ merged with the latest land target and #43 and #44, fix it/);
+  const fixedSince = stackBlockers(stack([layer({ ciStatus: "failure", checks: { ...stillRedBesideRerun, pending: 0 } })]), [provenBounce(NEXT)]);
+  assert.match(fixedSince.repair?.kind === "ci_failure" ? fixedSince.repair.steps : "", /^Read the failing check/);
   const otherHead = stackBlockers(stack([layer({ ciStatus: "success", checks: green })]),
     [bounce({ bounceDetail: { kind: "ci_failure", headSha: NEXT, failingCheck: "lint" } })]);
   assert.equal(otherHead.attention, null);

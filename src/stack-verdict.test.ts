@@ -284,6 +284,17 @@ function verdictOf(name: string) {
   return stackVerdict(item.stack, item.entries ?? [], item.cursor ?? {}, NOW);
 }
 
+test("a run whose only pending job is queued wakes the watch the moment that job has waited 20 minutes", () => {
+  const verdictAfter = (minutes: number) => stackVerdict(stack(), [entry({ state: "running", claimedAt: ago(minutes + 1), attempts: 1,
+    ci: { sha: HEAD, observedAt: ago(1), checks: [
+      { name: "CI scope", state: "queued", startedAt: ago(minutes), completedAt: null },
+      { name: "Security", state: "queued", startedAt: ago(minutes - 2), completedAt: null },
+    ] } })], {}, NOW);
+  assert.equal(verdictAfter(12).state, "progressing");
+  assert.equal(verdictAfter(12).escalatesAt, new Date(NOW + 8 * 60_000).toISOString());
+  assert.equal(verdictAfter(21).reason, "queue_stalled");
+});
+
 test("every verdict names a state, a reason and who moves next", () => {
   const expected: Record<string, [string, string | null, string | null]> = {
     "a clean unarmed stack": ["waiting", "auto_land_off", "person"],
@@ -450,6 +461,7 @@ type ModelRead = {
   waitAtHead: boolean;
   queue: "none" | "queued" | "running" | "bounced_merge" | "bounced_moved";
   queueAge: number;
+  jobWait: number;
   bounceAtHead: boolean;
   deciderAge: number;
   lookedSinceReview: boolean;
@@ -460,7 +472,7 @@ type ModelRead = {
 
 const MODEL_READ_COLUMNS: (keyof ModelRead)[] = [
   "pr", "armed", "off", "autoPatch", "ci", "review", "reviewAge", "cyclone", "claimAge",
-  "wait", "waitAge", "waitAtHead", "queue", "queueAge", "bounceAtHead", "deciderAge", "lookedSinceReview",
+  "wait", "waitAge", "waitAtHead", "queue", "queueAge", "jobWait", "bounceAtHead", "deciderAge", "lookedSinceReview",
   "state", "reason", "mover",
 ];
 
@@ -527,6 +539,10 @@ function stackOfModelRead(read: ModelRead): { stack: StackDto; entries: MergeQue
       claimedAt: read.queue === "queued" ? null : modelAge(bounced ? 1 : read.queueAge),
       verifyHeadSha: read.queue === "queued" ? null : bounced ? bounceHead : HEAD,
       finishedAt: bounced ? modelAge(0) : null,
+      ci: read.jobWait === 0 ? null : {
+        sha: HEAD, observedAt: ago(1),
+        checks: [{ name: "CI scope", state: "queued", startedAt: modelAge(read.jobWait - 1), completedAt: null }],
+      },
     })],
   };
 }

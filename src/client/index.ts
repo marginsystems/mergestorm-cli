@@ -226,6 +226,8 @@ export {
   type StackRepairHint,
 } from "../stack-blockers.js";
 
+export { queueEntryNote } from "../stack-queue-wait.js";
+
 export {
   evaluateStackRead,
   serverStackVerdict,

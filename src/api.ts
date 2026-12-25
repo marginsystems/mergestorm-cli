@@ -426,6 +426,7 @@ export const REPO_SETTINGS_SWITCH_KEYS = [
   "auto_land_default",
   "merge_queue_batch_enabled",
   "merge_queue_overdrive",
+  "merge_queue_stewardess",
   "issue_review_enabled",
   "issue_auto_review_enabled",
 ] as const;

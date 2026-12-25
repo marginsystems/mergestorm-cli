@@ -26,6 +26,19 @@ import {
   type StackQueueWait,
   type StackRepairHint,
 } from "./stack-dto.js";
+import {
+  LIVE_QUEUE_STATES,
+  MERGE_QUEUE_CEILING_MS,
+  MERGE_QUEUE_CI_OBSERVATION_FRESH_MS,
+  MERGE_QUEUE_JOB_NOT_TAKEN_MS,
+  MERGE_QUEUE_STALL_ATTENTION_MS,
+  MERGE_QUEUE_STALLED_PREFIX,
+  mergeQueueWait,
+  queueStalledSeen,
+  queueStalledSteps,
+  waitedMs,
+  type MergeQueueWait,
+} from "./stack-queue-wait.js";
 import type { StackWatchCursor } from "./stack-watch.js";
 
 export type {
@@ -730,11 +743,6 @@ function ciUnreadableForGood(wait: Pick<AutoLandWaitDto, "detail">): boolean {
 
 type AutoLandWaitDto = NonNullable<StackDto["autoLandWait"]>;
 
-function waitedMs(since: string, nowMs: number): number | null {
-  const sinceMs = Date.parse(since);
-  return Number.isFinite(sinceMs) ? Math.max(0, nowMs - sinceMs) : null;
-}
-
 function armedAutoLandWait(stack: StackDto): AutoLandWaitDto | null {
   const wait = stack.autoLandWait;
   return wait && !stack.archivedAt && stack.autoEnqueueWhenReady === true ? wait : null;
@@ -857,117 +865,6 @@ function autoLandNotDeciding(stack: StackDto, queue: readonly MergeQueueEntryDto
   };
 }
 
-const MERGE_QUEUE_STALL_ATTENTION_MS = 45 * 60_000;
-const MERGE_QUEUE_CEILING_MS = 3 * 60 * 60_000;
-const MERGE_QUEUE_CEILING_MINUTES = MERGE_QUEUE_CEILING_MS / 60_000;
-const MERGE_QUEUE_CI_OBSERVATION_FRESH_MS = 15 * 60_000;
-const MERGE_QUEUE_STALLED_PREFIX = "Merge queue stuck: ";
-const LIVE_QUEUE_STATES: readonly string[] = ["queued", "running", "waiting"];
-
-export type MergeQueueWait = {
-  text: string;
-  stalled: boolean;
-  notPickedUp?: boolean;
-  behindLive?: { stackId: string | null; state: "running" | "waiting"; claimedAt: string | null };
-  since: string | null;
-  stallSince?: string | null;
-  waitReason: string | null;
-  idleSince?: string | null;
-};
-
-function latestIso(values: readonly (string | null | undefined)[]): string | null {
-  let latest: string | null = null;
-  for (const value of values) {
-    if (value && Number.isFinite(Date.parse(value)) && (latest === null || Date.parse(value) > Date.parse(latest))) latest = value;
-  }
-  return latest;
-}
-
-function minutesOf(ms: number | null): number {
-  return ms == null ? 0 : Math.floor(ms / 60_000);
-}
-
-export function queueAwaitsLiveCi(entry: MergeQueueEntryDto, nowMs: number): boolean {
-  const ci = entry.batch?.ci ?? entry.ci;
-  if (!ci) return false;
-  const observedMs = waitedMs(ci.observedAt, nowMs);
-  return observedMs != null && observedMs <= MERGE_QUEUE_CI_OBSERVATION_FRESH_MS &&
-    ci.checks.some((check) => check.state === "running" || check.state === "queued") &&
-    !ci.checks.some((check) => check.state === "failed" || check.state === "cancelled");
-}
-
-export function queueStalledSeen(wait: MergeQueueWait, seenAt: string | null | undefined, nowMs: number): boolean {
-  const seenMs = Date.parse(seenAt ?? "");
-  const sinceMs = Date.parse(wait.stallSince ?? wait.since ?? "");
-  return Number.isFinite(seenMs) && Number.isFinite(sinceMs) && sinceMs <= seenMs && seenMs <= nowMs &&
-    nowMs - seenMs < MERGE_QUEUE_STALL_ATTENTION_MS;
-}
-
-export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: number): MergeQueueWait | null {
-  const entry = queue.find((candidate) => LIVE_QUEUE_STATES.includes(candidate.state));
-  if (!entry) return null;
-  const reason = entry.waitReason?.trim() || null;
-  if (entry.state === "queued") {
-    const queuedMs = waitedMs(entry.enqueuedAt, nowMs);
-    const queuedFor = minutesOf(queuedMs);
-    const ahead = entry.aheadInRepo;
-    if (!ahead) {
-      const progressAt = entry.repoQueue?.progressAt ?? null;
-      const progressMs = progressAt ? waitedMs(progressAt, nowMs) : null;
-      const idleMs = queuedMs != null && progressMs != null ? Math.min(queuedMs, progressMs) : queuedMs;
-      const queuedAhead = entry.repoQueue?.queuedAhead ?? 0;
-      const turn = queuedAhead > 0
-        ? `behind ${queuedAhead} older queued ${queuedAhead === 1 ? "entry" : "entries"}`
-        : "not picked up yet";
-      const moved = progressMs != null && queuedMs != null && progressMs < queuedMs
-        ? `; the queue last moved ${minutesOf(progressMs)}m ago`
-        : "";
-      return {
-        text: `Queued ${queuedFor}m in the merge queue, ${turn}${moved}${reason ? ` (last note: ${reason})` : ""}`,
-        stalled: idleMs != null && idleMs >= MERGE_QUEUE_STALL_ATTENTION_MS,
-        notPickedUp: true,
-        since: entry.enqueuedAt, waitReason: reason,
-        idleSince: moved ? progressAt : null,
-      };
-    }
-    const aheadMs = ahead.claimedAt ? waitedMs(ahead.claimedAt, nowMs) : null;
-    const aheadReason = ahead.waitReason?.trim() || null;
-    const who = ahead.stackId ? `stack ${ahead.stackId}` : "another user's stack";
-    const aheadFor = aheadMs == null ? "an unknown duration" : `${minutesOf(aheadMs)}m`;
-    const lastMove = latestIso([entry.repoQueue?.progressAt, ahead.claimedAt]);
-    const stillMs = lastMove ? waitedMs(lastMove, nowMs) : null;
-    const stuck = stillMs != null && stillMs >= MERGE_QUEUE_CEILING_MS;
-    return {
-      text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}${stuck ? `; the queue has not started, landed or bounced an entry for ${minutesOf(stillMs)}m, past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}`,
-      stalled: stuck,
-      behindLive: { stackId: ahead.stackId, state: ahead.state, claimedAt: ahead.claimedAt },
-      since: ahead.claimedAt, stallSince: lastMove, waitReason: aheadReason,
-    };
-  }
-  const since = entry.claimedAt ?? null;
-  const liveMs = since === null ? null : waitedMs(since, nowMs);
-  const liveFor = liveMs == null ? "an unknown duration" : `${minutesOf(liveMs)}m`;
-  const awaitsCi = queueAwaitsLiveCi(entry, nowMs);
-  const pastCeiling = liveMs != null && liveMs >= MERGE_QUEUE_CEILING_MS;
-  return {
-    text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}: ${reason ?? "no reason recorded"}${pastCeiling && awaitsCi ? `; its CI is still in flight past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}`,
-    stalled: liveMs != null && (pastCeiling || (liveMs >= MERGE_QUEUE_STALL_ATTENTION_MS && !awaitsCi)),
-    since, waitReason: reason,
-  };
-}
-
-function queueStalledSteps(stack: StackDto, layer: StackLayerDto, wait: MergeQueueWait): string {
-  if (wait.behindLive) {
-    const ahead = wait.behindLive;
-    const who = ahead.stackId ? `stack ${ahead.stackId}` : "another user's stack";
-    return `#${layer.prNumber} is queued in the merge queue for ${stack.owner}/${stack.repo} behind ${who}, ${ahead.state} since ${ahead.claimedAt ?? "an unknown time"}, and the queue has not started, landed or bounced an entry since ${wait.stallSince ?? "then"}, longer than the ${MERGE_QUEUE_CEILING_MINUTES}m the queue allows itself for CI and runner waits. Nothing on ${layer.branch} needs a change: do not patch or push for this, and do not take this stack out of the queue. Tell the human the entry ahead looks stuck: they can check its CI run and, if nothing is running, take that stack out of the queue so the queue moves on${ahead.stackId ? ` (mg queue rm ${ahead.stackId})` : ""}. Do not retarget the PR base.`;
-  }
-  if (wait.notPickedUp) {
-    return `#${layer.prNumber} has been queued in the merge queue for ${stack.owner}/${stack.repo} since ${wait.since ?? "it was enqueued"} and nothing is working on it or on an entry ahead of it${wait.idleSince ? `: the queue last claimed or finished an entry at ${wait.idleSince}` : ""}${wait.waitReason ? `; its last note is: ${wait.waitReason}` : ""}. Nothing on ${layer.branch} needs a change: do not patch or push for this. If the note says the base branch keeps moving, the queue is waiting for a quiet moment on it and continues by itself once pushes to that branch pause. Otherwise tell the human: the merge queue is not picking this entry up; they can take the stack out of the queue and enqueue it again (mg queue rm ${stack.id}, then mg queue add ${stack.id}). Do not retarget the PR base.`;
-  }
-  return `The merge queue has held #${layer.prNumber} at ${layer.headSha ?? "its head"} since ${wait.since ?? "it was claimed"} without landing or bouncing it${wait.waitReason ? `; its last note is: ${wait.waitReason}` : ", and it recorded no reason"}. If the note names a failing check or a conflict on ${layer.branch}, fix that with an ordinary push. If it waits on CI, list the head's checks (gh run list --branch ${layer.branch}) and re-run the one that never finished (gh run rerun <run-id>). If nothing moves after that, tell the human: they can take the stack out of the queue and enqueue it again (mg queue rm ${stack.id}, then mg queue add ${stack.id}). Do not retarget the PR base.`;
-}
-
 function isTerminalLayer(layer: StackLayerDto): boolean {
   return layer.state === "merged" || layer.state === "closed";
 }
@@ -1041,6 +938,14 @@ const AUTO_RESOLVE_REASONS: readonly StackBlockerReason[] = ["restack_conflict",
 export function agentsCannotClear(reason: StackBlockerReason, stack?: StackDto, layer?: StackLayerDto): boolean {
   if (stack && layer && AUTO_RESOLVE_REASONS.includes(reason) && autoResolveActive(stack, layer)) return false;
   return AGENTS_CANNOT_CLEAR.includes(reason);
+}
+
+function failedInBatchSteps(stack: StackDto, layer: StackLayerDto, bounce: MergeQueueEntryDto | undefined): string | null {
+  const detail = bounce?.bounceDetail;
+  const batch = detail?.batch;
+  if (!detail?.message || !batch?.failedUrl || !batch.passedUrl || !sameHead(detail.headSha, layer.headSha)) return null;
+  const others = batch.withPrNumbers.map((prNumber) => ` and #${prNumber}`).join("");
+  return `${detail.message}. The PR's own CI may be green, so read the merge queue's failed run (gh run view --repo ${stack.owner}/${stack.repo} --job ${batch.failedUrl.split("/").at(-1)} --log-failed), reproduce it on ${layer.branch} merged with the latest land target${others}, fix it on ${layer.branch} with the smallest patch, run that check locally, confirm the remote head is still ${layer.headSha ?? "the head you started from"}, then an ordinary git push. Do not retarget the PR base.`;
 }
 
 export function stackRepair(
@@ -1281,6 +1186,7 @@ export function stackRepair(
   }
   if (reason === "ci_failed" || attention.bounceKind === "ci_failure") {
     const failingCheck = bounce?.bounceDetail?.failingCheck?.trim() || layer.checks?.failingName?.trim() || null;
+    const failedInBatch = failedInBatchSteps(stack, layer, bounce);
     const note = ciHandoffNote(stack, layer);
     return {
       kind: "ci_failure",
@@ -1288,9 +1194,9 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       failingCheck,
-      steps: pendingCiLeftForPerson(stack, layer)
+      steps: failedInBatch ?? (pendingCiLeftForPerson(stack, layer)
         ? `CI on ${layer.branch} at ${layer.headSha ?? "its live head"} has completed cancelled checks with no checks still running after Cyclone's handoff. Find the cancelled run (gh run list --branch ${layer.branch}), read why it stopped (gh run view <run-id>), and re-run it (gh run rerun <run-id>) if it was a runner or infrastructure stop. If the job itself cancels, fix that on ${layer.branch} and push. Do not retarget the PR base.`
-        : `Read the failing ${failingCheck ? `check ${failingCheck}` : "checks"} on ${layer.branch} (gh run list --branch ${layer.branch}, then gh run view <run-id> --log-failed), fix it on ${layer.branch} with the smallest patch, run that check locally, confirm the remote head is still ${layer.headSha ?? "the head you started from"}, then an ordinary git push. Do not retarget the PR base.`,
+        : `Read the failing ${failingCheck ? `check ${failingCheck}` : "checks"} on ${layer.branch} (gh run list --branch ${layer.branch}, then gh run view <run-id> --log-failed), fix it on ${layer.branch} with the smallest patch, run that check locally, confirm the remote head is still ${layer.headSha ?? "the head you started from"}, then an ordinary git push. Do not retarget the PR base.`),
       ...(note ? { note } : {}),
     };
   }
@@ -1566,6 +1472,7 @@ const ATTENTION_AGES_MS: readonly number[] = [...new Set([
   AUTO_LAND_CI_UNREADABLE_ATTENTION_MS,
   MERGE_QUEUE_CI_OBSERVATION_FRESH_MS,
   STACK_AGENT_QUEUED_STALE_MS,
+  MERGE_QUEUE_JOB_NOT_TAKEN_MS,
   CYCLONE_NOT_RUN_ATTENTION_MS,
   AUTO_LAND_VORTEX_WAIT_ATTENTION_MS,
   AUTO_LAND_CI_PENDING_ATTENTION_MS,
@@ -1605,7 +1512,10 @@ export function stackBlockerClockStarts(stack: StackDto, entries: readonly Merge
     add(entry.claimedAt);
     add(entry.repoQueue?.progressAt);
     add(entry.aheadInRepo?.claimedAt);
-    add((entry.batch?.ci ?? entry.ci)?.observedAt);
+    const ci = entry.batch?.ci ?? entry.ci;
+    add(ci?.observedAt);
+    const queuedAt = ci?.checks.flatMap((check) => check.state === "queued" && check.startedAt ? [check.startedAt] : []);
+    add(queuedAt?.sort((a, b) => Date.parse(a) - Date.parse(b))[0]);
   }
   return [...starts];
 }

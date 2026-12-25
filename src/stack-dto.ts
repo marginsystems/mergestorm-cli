@@ -689,6 +689,20 @@ export function autoLandWaitWords(reason: string): string {
   return autoLandWaitRow(reason).words;
 }
 
+export const MERGE_QUEUE_NEXT_BATCH_NOTE = "waits for the next batch: ";
+
+export function mergeQueueWaitNote(entry: Pick<MergeQueueEntryDto, "waitReason" | "alone">): string | null {
+  const note = entry.waitReason?.trim() || null;
+  return entry.alone && note?.startsWith("held out of batches:") ? null : note;
+}
+
+function bounceBatchWords(batch: MergeQueueBounceBatch | undefined): string {
+  const others = (batch?.withPrNumbers ?? []).map((prNumber) => `#${prNumber}`).join(", ");
+  const withOthers = others ? ` with ${others}` : "";
+  if (batch?.passedUrl) return ` in a merge queue batch${withOthers}, passed without this PR`;
+  return others ? ` in a red batch${withOthers}` : "";
+}
+
 export function mergeQueueBounceLabel(entry: MergeQueueEntryDto): string {
   const detail = entry.bounceDetail;
   const kindLabel = detail ? BOUNCE_KIND_LABELS[detail.kind] : undefined;
@@ -699,10 +713,7 @@ export function mergeQueueBounceLabel(entry: MergeQueueEntryDto): string {
       (detail?.conflictPaths?.length ? detail.conflictPaths.join(", ") : null) ??
       detail?.message ??
       (detail?.prNumber != null ? `PR #${detail.prNumber}` : null);
-    const withPrNumbers = detail?.batch?.withPrNumbers ?? [];
-    const batch = withPrNumbers.length
-      ? ` in a red batch with ${withPrNumbers.map((prNumber) => `#${prNumber}`).join(", ")}`
-      : "";
+    const batch = bounceBatchWords(detail?.batch);
     return specifics ? `${kindLabel} — ${specifics}${batch}` : `${kindLabel}${batch}`;
   }
   return entry.bounceReason?.trim() || "bounced";
@@ -727,6 +738,8 @@ export type MergeQueueBounceDetail = {
 export type MergeQueueBounceBatch = {
   id: string;
   withPrNumbers: number[];
+  failedUrl?: string;
+  passedUrl?: string;
 };
 
 export type MergeQueueBatchState =
@@ -761,6 +774,11 @@ export type MergeQueueEntryBatchDto = {
   ci?: MergeQueueBatchCiDto | null;
 };
 
+export type MergeQueueStewardessDto = {
+  text: string;
+  at: string;
+};
+
 export type MergeQueueAheadDto = {
   stackId: string | null;
   state: "running" | "waiting";
@@ -771,6 +789,11 @@ export type MergeQueueAheadDto = {
 export type MergeQueueRepoQueueDto = {
   queuedAhead: number;
   progressAt: string | null;
+};
+
+export type MergeQueueAloneDto = {
+  kind: string;
+  text: string;
 };
 
 export type MergeQueueEntryDto = {
@@ -798,8 +821,10 @@ export type MergeQueueEntryDto = {
   ci?: MergeQueueBatchCiDto | null;
   finishedAt: string | null;
   claimedAt?: string | null;
+  stewardess?: MergeQueueStewardessDto | null;
   aheadInRepo?: MergeQueueAheadDto | null;
   repoQueue?: MergeQueueRepoQueueDto | null;
+  alone?: MergeQueueAloneDto | null;
 };
 
 export type StackBlocker = {

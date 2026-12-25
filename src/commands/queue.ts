@@ -5,7 +5,9 @@ import {
   type MergeQueueEntryDto,
 } from "../api.js";
 import { loadConfig } from "../config.js";
+import { ownPrInWaitReason } from "../queue-wait-reason.js";
 import { CommandError } from "../errors.js";
+import { queueEntryNote } from "../stack-queue-wait.js";
 import { mergeQueueBounceLabel } from "../stack-dto.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
@@ -81,6 +83,7 @@ export function resolveQueueEntryId(
 export function buildQueueListLines(
   entries: readonly MergeQueueEntryDto[],
   fullStackId = false,
+  nowMs = Date.now(),
 ): string[] {
   if (entries.length === 0) {
     return [
@@ -89,13 +92,14 @@ export function buildQueueListLines(
       `  ${ansi.brightGreen("queue add <stack-id>")}  send a stack for verified landing`,
     ];
   }
-  return entries.map((entry) => {
+  return entries.flatMap((entry) => {
+    const alone = entry.alone?.text ?? null;
     const reason = entry.bounceDetail
       ? mergeQueueBounceLabel(entry)
-      : entry.waitReason ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
+      : queueEntryNote(entry, nowMs) ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
     const prNumber = entry.bounceDetail?.prNumber != null && entry.bounceDetail.prNumber > 0
       ? entry.bounceDetail.prNumber
-      : entry.waitReason?.match(/#([1-9]\d*)\b/)?.[1];
+      : ownPrInWaitReason(entry.waitReason);
     const headSha = entry.bounceDetail?.headSha ?? entry.verifyHeadSha;
     const pr = prNumber != null
       ? `  #${prNumber}${headSha ? `@${headSha.slice(0, 7)}` : ""}`
@@ -112,10 +116,26 @@ export function buildQueueListLines(
         ? `  by ${entry.enqueuedBy}`
         : "";
     const withWho = `${core}${who}`;
-    if (visibleWidth(withWho) <= 80) return withWho;
-    if (visibleWidth(core) <= 80) return core;
-    return pr ? core : coreWithoutPr;
+    const row = visibleWidth(withWho) <= 80 ? withWho : visibleWidth(core) <= 80 || pr ? core : coreWithoutPr;
+    return alone ? [row, `      ${ansi.dim(alone)}`] : [row];
   });
+}
+
+function stewardessLines(entry: MergeQueueEntryDto): string[] {
+  if (!entry.stewardess) return [];
+  const [first, ...words] = `Stewardess: ${entry.stewardess.text}`.split(/\s+/);
+  const lines = [`      ${first}`];
+  for (const word of words) {
+    const longer = `${lines[lines.length - 1]} ${word}`;
+    if (visibleWidth(longer) <= 80) lines[lines.length - 1] = longer;
+    else lines.push(`      ${word}`);
+  }
+  return lines;
+}
+
+export function buildQueueListWithAdvice(entries: readonly MergeQueueEntryDto[], fullStackId = false): string[] {
+  if (entries.length === 0) return buildQueueListLines(entries, fullStackId);
+  return entries.flatMap((entry) => [...buildQueueListLines([entry], fullStackId), ...stewardessLines(entry)]);
 }
 
 async function listQueue(asJson: boolean, deps: QueueCmdDeps = {}): Promise<void> {
@@ -127,7 +147,7 @@ async function listQueue(asJson: boolean, deps: QueueCmdDeps = {}): Promise<void
   }
   const browse = deps.canBrowse ?? canBrowse;
   const browseable = browse();
-  const lines = buildQueueListLines(entries, !browseable);
+  const lines = buildQueueListWithAdvice(entries, !browseable);
   if (browseable) {
     const runBrowser = deps.runLineTabsBrowser ?? runLineTabsBrowser;
     await runBrowser({

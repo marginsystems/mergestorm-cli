@@ -187,7 +187,7 @@ function worktree(t: TestContext, files: Record<string, string>): string {
   return root;
 }
 
-function start(box: { url: string }, cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, stdout?: Writable) {
+function start(box: { url: string }, cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, stdout?: Writable, killWaitMs = 20) {
   const text = { out: "", err: "" };
   const changed = new EventEmitter();
   const sink = (name: "out" | "err") =>
@@ -200,7 +200,7 @@ function start(box: { url: string }, cwd: string, args: string[], env: NodeJS.Pr
     });
   const signals = new EventEmitter();
   const exits: number[] = [];
-  const clock = { now: systemClock.now, sleep: (ms: number, signal?: AbortSignal) => systemClock.sleep(ms === KILL_WAIT_MS ? 60_000 : Math.min(ms, 20), signal) };
+  const clock = { now: systemClock.now, sleep: (ms: number, signal?: AbortSignal) => systemClock.sleep(ms === KILL_WAIT_MS ? killWaitMs : Math.min(ms, 20), signal) };
   const done = cmdRun(args, {
     loadConfig: async () => ({ apiKey: "msk_live_test", apiBase: box.url, ignoreEnv: true }),
     cwd,
@@ -337,7 +337,7 @@ test("the first Ctrl-C is passed on and the output goes on until the command end
 test("the second Ctrl-C kills the command and exits at once with 130", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });
-  const run = start(box, root, ["--", "trap '' INT; echo ready; while :; do sleep 0.05; done"]);
+  const run = start(box, root, ["--", "trap '' INT; echo ready; while :; do sleep 0.05; done"], {}, undefined, 60_000);
   await run.seen("ready");
   run.signals.emit("SIGINT");
   run.signals.emit("SIGINT");
@@ -360,7 +360,7 @@ test("the second Ctrl-C kills a command whose start is still on its way", async 
     } else if (req.url!.endsWith("/stop")) await new Promise((resolve) => setTimeout(resolve, 300));
     return answer(req, res);
   };
-  const run = start(box, root, ["--", "trap '' INT; while :; do sleep 0.05; done"]);
+  const run = start(box, root, ["--", "trap '' INT; while :; do sleep 0.05; done"], {}, undefined, 60_000);
   await startAsked;
   run.signals.emit("SIGINT");
   run.signals.emit("SIGINT");

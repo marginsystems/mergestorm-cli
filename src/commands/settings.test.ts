@@ -43,6 +43,7 @@ const SETTINGS_BODY = {
   merge_queue_batch_size: 4,
   merge_queue_lands_alone_paths: ["**/migrations/**", "db/migrate/**", ".github/workflows/**"],
   merge_queue_overdrive: false,
+  merge_queue_stewardess: false,
   issue_review_enabled: false,
   issue_auto_review_enabled: true,
 };
@@ -67,6 +68,10 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--merge-queue-batch-size", "10"], "patch", { merge_queue_batch_size: 10 }],
     [["--merge-queue-overdrive", "on"], "patch", { merge_queue_overdrive: true }],
     [["--merge-queue-overdrive=off"], "patch", { merge_queue_overdrive: false }],
+    [["--merge-queue-stewardess", "on"], "patch", { merge_queue_stewardess: true }],
+    [["--merge-queue-stewardess=off"], "patch", { merge_queue_stewardess: false }],
+    [["--repo", "acme/app", "--merge-queue-stewardess", "on"], "repo", { owner: "acme", repo: "app", patch: { merge_queue_stewardess: true } }],
+    [["--repo=acme/app", "--merge-queue-stewardess=inherit"], "repo", { owner: "acme", repo: "app", patch: { merge_queue_stewardess: null } }],
     [["--issue-review", "on"], "patch", { issue_review_enabled: true }],
     [["--issue-review=off"], "patch", { issue_review_enabled: false }],
     [["--merge-queue-lands-alone", "db/migrate/**, **/*.sql"], "patch", { merge_queue_lands_alone_paths: ["db/migrate/**", "**/*.sql"] }],
@@ -498,7 +503,7 @@ test("parseSettingsArgs with --repo sets or clears that repository's merge queue
   });
   assert.throws(
     () => parseSettingsArgs(["--repo", "acme/app", "--auto-fix-ci", "on"]),
-    /--merge-queue-lands-alone, --merge-queue-overdrive, --issue-review and --issue-auto-review can be set\./,
+    /--merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --issue-review and --issue-auto-review can be set\./,
   );
 });
 
