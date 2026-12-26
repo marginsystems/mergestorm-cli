@@ -3,7 +3,7 @@ import type { Writable } from "node:stream";
 import { BoxApiError, createBoxApi, type BoxApi, type BoxMachine, type BoxSlots, type SetupChoice } from "../boxes/box-api.js";
 import { fetchFiles } from "../boxes/fetch-files.js";
 import { patternFromRoot } from "../boxes/file-pattern.js";
-import { OutputClosedError, exitCodeOf, followRun } from "../boxes/follow-run.js";
+import { OutputClosedError, exitCodeOf, followRun, runTimedOut } from "../boxes/follow-run.js";
 import { getBox } from "../boxes/get-box.js";
 import { Interrupts, SIGNAL_EXIT, type SignalSource } from "../boxes/interrupts.js";
 import { systemClock, withRetry, type Clock } from "../boxes/retry.js";
@@ -13,6 +13,7 @@ import { syncSource } from "../boxes/sync.js";
 import { boxKey, workspaceLabel } from "../boxes/workspace.js";
 import { loadConfig, type Config } from "../config.js";
 import { CommandError, NO_BOX_RESULT_EXIT, REVIEW_EXIT, plainServerText } from "../errors.js";
+import { rejectOnAbort } from "../limited-fetch.js";
 
 export const RUN_USAGE = [
   "mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer",
@@ -116,6 +117,7 @@ export type RunProgress = {
   started: boolean;
   starting: Promise<unknown>;
   commandExit: number | null;
+  timedOut?: boolean;
   failure: string | null;
   waitingSeconds: number;
   syncingSeconds: number;
@@ -282,7 +284,9 @@ async function runInBox(session: Session, boxId: string, request: { cwd: string;
     void withRetry(() => api.stopRun(boxId, operationId, stopSignal, signal), { clock, signal }).catch(() => {});
   });
   try {
-    return exitCodeOf(await followRun({ api, boxId, runId: operationId, stdout: session.stdout, stderr: session.stderr, clock, signal }));
+    const status = await followRun({ api, boxId, runId: operationId, stdout: session.stdout, stderr: session.stderr, clock, signal });
+    progress.timedOut = runTimedOut(status);
+    return exitCodeOf(status);
   } catch (error) {
     if (error instanceof OutputClosedError) await api.stopRun(boxId, operationId, "SIGTERM", signal).catch(() => {});
     throw error;
@@ -394,6 +398,7 @@ function summaryLine(progress: RunProgress, exitCode: number): string {
   return JSON.stringify({
     box_id: progress.boxId,
     exit_code: exitCode,
+    timed_out: progress.timedOut === true,
     started: progress.started,
     waiting_seconds: rounded(progress.waitingSeconds),
     syncing_seconds: rounded(progress.syncingSeconds),
@@ -414,18 +419,25 @@ async function killNow(session: Session): Promise<void> {
 export async function runOnBox(options: RunOptions, deps: RunOnBoxDeps): Promise<RunOnBoxResult> {
   const { stdout, stderr, say, progress } = deps;
   for (const stream of [stdout, stderr]) stream.on("error", () => {});
-  let api: BoxApi;
-  try {
-    api = (deps.createApi ?? createBoxApi)(await (deps.loadConfig ?? loadConfig)());
-  } catch (error) {
-    progress.failure = boxFailureText(error);
-    say(progress.failure);
-    say("the command did not run");
-    return { exitCode: NO_BOX_RESULT_EXIT, abandoned: false };
-  }
   const interrupts = new Interrupts(deps.signals);
-  const session: Session = { parsed: options, api, clock: deps.clock ?? systemClock, interrupts, progress, operationId: randomUUID(), stdout, stderr, say };
   try {
+    let api: BoxApi;
+    try {
+      const config = await rejectOnAbort(interrupts.beforeRunSignal, (deps.loadConfig ?? loadConfig)());
+      interrupts.beforeRunSignal.throwIfAborted();
+      api = (deps.createApi ?? createBoxApi)(config);
+    } catch (error) {
+      if (interrupts.first) {
+        progress.failure = "stopped before the command ran";
+        say(progress.failure);
+        return { exitCode: SIGNAL_EXIT[interrupts.first], abandoned: false };
+      }
+      progress.failure = boxFailureText(error);
+      say(progress.failure);
+      say("the command did not run");
+      return { exitCode: NO_BOX_RESULT_EXIT, abandoned: false };
+    }
+    const session: Session = { parsed: options, api, clock: deps.clock ?? systemClock, interrupts, progress, operationId: randomUUID(), stdout, stderr, say };
     const finished = execute(session, deps.cwd, deps.env).catch((error: unknown) => {
       if (error instanceof CommandError && error.code === "usage") throw error;
       return explainFailure(session, error);

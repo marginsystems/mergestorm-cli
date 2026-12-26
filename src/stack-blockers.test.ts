@@ -727,6 +727,8 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
     ["parked_base", "this PR's base is a parked branch (mg-park-*) and has not been moved back"],
     ["land_pr_push_unreviewed", "someone other than Stacks pushed to the stack trunk, and the land PR has no clean Vortex review at that push or at its head"],
     ["land_pr_head_unexplained", "GitHub's activity list for the stack trunk does not show the push that made the land PR head"],
+    ["bot_pr_untested", "no check has passed on this head, and Vortex does not review this bot's pull requests"],
+    ["bot_pr_push_unreviewed", "someone other than the bot pushed to this PR's branch, and Vortex has not reviewed it"],
     ["some_new_token", "some new token"],
     ["cyclone_failed", "cyclone failed"],
   ] as const;
@@ -1239,6 +1241,106 @@ test("#9579: what the queue does not judge keeps its blocker on a head the queue
       now: QUEUE_NOW, prNumber: 42, blocker: "Review unit abandoned: based on main", repair: "unit_abandoned" },
     { label: "stalled Cyclone patch", stack: stack([stalled]), entries: [liveEntry()], now: QUEUE_NOW,
       blocker: /^Cyclone stalled: patching 0000000 for 80m/, repair: "cyclone_stalled" },
+  ]);
+});
+
+const NOT_ASKED_SKIPS = ["ignored_author", "auto_review_off", "repo_disabled"] as const;
+
+test("a review Vortex was not asked for blocks nothing while Auto land is off and the PR is alone", () => {
+  const off = { autoEnqueueWhenReady: false };
+  const merged = layer({ prNumber: 41, position: 0, branch: "below", state: "merged" });
+  assertBlockerRows(NOT_ASKED_SKIPS.flatMap((skip): BlockerRow[] => {
+    const skipped = skippedAt(HEAD, skip);
+    return [
+      { label: `${skip}, checks passed`, stack: stack([layer(skipped)], off), blocker: null, held: null, repair: null,
+        check: (result) => {
+          assert.deepEqual(result.issues, [], skip);
+          assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: HEAD }, skip);
+        } },
+      { label: `${skip}, checks still running`, stack: stack([layer({ ...skipped, ciStatus: "pending", checks: pending })], off), blocker: null, repair: null },
+      { label: `${skip}, the layer below is merged`, stack: stack([merged, layer({ ...skipped, position: 1 })], off), blocker: null, repair: null },
+      { label: `${skip}, the person turned Auto land off`, stack: offStack("user", { layers: [layer(skipped)] }), blocker: null, repair: null },
+    ];
+  }));
+});
+
+test("a skipped review still blocks where something waits for it", () => {
+  const off = { autoEnqueueWhenReady: false };
+  assertBlockerRows([
+    ...NOT_ASKED_SKIPS.flatMap((skip): BlockerRow[] => {
+      const skipped = skippedAt(HEAD, skip);
+      const above = layer({ prNumber: 43, position: 1, branch: "upper", parentBranch: "feature", headSha: NEXT, mergeableHeadSha: NEXT });
+      return [
+        { label: `${skip}, Auto land on`, stack: stack([layer(skipped)], { autoEnqueueWhenReady: true }), repair: "vortex_skipped" },
+        { label: `${skip}, a read that does not say whether Auto land is on`, stack: stack([layer(skipped)]), repair: "vortex_skipped" },
+        { label: `${skip}, a second open layer`, stack: stack([layer(skipped), above], off), repair: "vortex_skipped" },
+        { label: `${skip}, a layer of a review unit`, stack: { ...unitStack([layer(skipped)]), ...off }, repair: "vortex_skipped" },
+      ];
+    }),
+    ...["billing_unavailable", "billing_blocked"].map((skip): BlockerRow => ({
+      label: `${skip}: Vortex was asked and could not review`, stack: stack([layer(skippedAt(HEAD, skip))], off),
+      blocker: "Vortex skipped this head: it could not confirm billing", repair: "vortex_skipped",
+    })),
+    { label: "out of review quota", stack: stack([layer(skippedAt(HEAD, "quota_exceeded"))], off), blocker: "Review skipped, out of review quota" },
+    { label: "a review of only a part", stack: stack([layer({ vortexStatus: "incomplete", vortexReview: done(HEAD) })], off),
+      blocker: "Vortex reviewed only part of this PR", repair: "vortex_skipped" },
+  ]);
+});
+
+test("an ignored author's PR that Auto land may take without a review is not blocked by the skip", () => {
+  const mayLand = { autoEnqueueWhenReady: true, autoLandIgnoredBots: true };
+  const skipped = skippedAt(HEAD, "ignored_author");
+  const waitsFor = (reason: string, extra: Partial<StackLayerDto> = {}, wait: Partial<NonNullable<StackDto["autoLandWait"]>> = {}) =>
+    ({ ...waiting(reason, wait, [layer({ ...skipped, ...extra })]), ...mayLand });
+  const merged = layer({ prNumber: 41, position: 0, branch: "below", state: "merged" });
+  const soon = 60_000;
+  const late = 46 * 60_000;
+  assertBlockerRows([
+    { label: "before Auto land has looked at the head", stack: stack([layer(skipped)], mayLand), blocker: null, held: null, repair: null,
+      check: (result) => {
+        assert.deepEqual(result.issues, []);
+        assert.deepEqual(result.currentCandidate, { prNumber: 42, headSha: HEAD });
+      } },
+    { label: "the layer below is merged", stack: stack([merged, layer({ ...skipped, position: 1 })], mayLand), blocker: null, repair: null },
+    { label: "checks are running", stack: waitsFor("ci_pending", { ciStatus: "pending", checks: pending }), now: soon, blocker: null, repair: null },
+    { label: "no check has passed yet", stack: waitsFor("bot_pr_untested"), now: soon, blocker: null, repair: null },
+    { label: "no check has passed for 46 minutes", stack: waitsFor("bot_pr_untested"), now: late,
+      blocker: /^Auto land has waited 46m: /, repair: "auto_land_waiting" },
+    { label: "a wait for a review at an older head", stack: waitsFor("vortex_not_green", {}, { headSha: OLDER }), now: late, blocker: null, repair: null },
+    { label: "red CI", stack: stack([layer({ ...skipped, ...redCi })], mayLand), blocker: "CI failed — lint", repair: "ci_failure" },
+    { label: "a conflict", stack: stack([layer({ ...skipped, ...dirtyMain })], mayLand), blocker: "Merge conflicts vs main", repair: "merge_conflict" },
+  ]);
+});
+
+test("an ignored author's PR stays blocked by the skip where Auto land asks for a review", () => {
+  const blocker = "Vortex skipped this head: the PR author is on the ignored authors list";
+  const skipped = skippedAt(HEAD, "ignored_author");
+  const mayLand = { autoEnqueueWhenReady: true, autoLandIgnoredBots: true };
+  const above = layer({ prNumber: 43, position: 1, branch: "upper", parentBranch: "feature", headSha: NEXT, mergeableHeadSha: NEXT });
+  assertBlockerRows([
+    { label: "Auto land itself still asks for one at this head", now: 60_000, blocker, repair: "vortex_skipped",
+      stack: { ...waiting("vortex_not_green", {}, [layer(skipped)]), autoLandIgnoredBots: true } },
+    { label: "the setting is off", stack: stack([layer(skipped)], { ...mayLand, autoLandIgnoredBots: false }), blocker, repair: "vortex_skipped" },
+    { label: "the setting is unknown", stack: stack([layer(skipped)], { autoEnqueueWhenReady: true }), blocker, repair: "vortex_skipped" },
+    { label: "a read that does not say whether Auto land is on", stack: stack([layer(skipped)], { autoLandIgnoredBots: true }), blocker, repair: "vortex_skipped" },
+    { label: "a second open layer", stack: stack([layer(skipped), above], mayLand), blocker, repair: "vortex_skipped" },
+    { label: "a layer of a review unit", stack: { ...unitStack([layer(skipped)]), ...mayLand }, blocker, repair: "vortex_skipped" },
+    { label: "auto-review off, which the setting does not cover", stack: stack([layer(skippedAt(HEAD, "auto_review_off"))], mayLand),
+      blocker: "Vortex auto-review is off, so this head was not reviewed", repair: "vortex_skipped" },
+    { label: "reviews off for the repository, which the setting does not cover", stack: stack([layer(skippedAt(HEAD, "repo_disabled"))], mayLand),
+      blocker: "Vortex skipped this head: reviews are turned off for this repository", repair: "vortex_skipped" },
+  ]);
+});
+
+test("what really holds a PR that Vortex skipped is named while Auto land is off", () => {
+  const skipped = skippedAt(HEAD, "ignored_author");
+  const off = { autoEnqueueWhenReady: false };
+  assertBlockerRows([
+    { label: "red CI", stack: stack([layer({ ...skipped, ...redCi })], off), blocker: "CI failed — lint", repair: "ci_failure" },
+    { label: "a conflict", stack: stack([layer({ ...skipped, ...dirtyMain })], off), blocker: "Merge conflicts vs main", repair: "merge_conflict" },
+    { label: "a draft", stack: stack([layer({ ...skipped, draft: true })], off), blocker: "Draft PR" },
+    { label: "Auto land switched off by a cancelled entry", stack: offStack("cancelled", { layers: [layer(skipped)] }),
+      blocker: "Auto land switched off: its merge queue entry was cancelled", repair: "auto_land_switched_off" },
   ]);
 });
 

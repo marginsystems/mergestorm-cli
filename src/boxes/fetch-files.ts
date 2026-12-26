@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { BoxApiError, type BoxApi, type BoxFile } from "./box-api.js";
 import { patternMatcher } from "./file-pattern.js";
 import { runGit, splitNul } from "./git-run.js";
 import { isRetryable, withRetry, type Clock } from "./retry.js";
+import { looksLikeSecretFile } from "./secret-files.js";
 
 const FILE_TYPE_BITS = 0o170000;
 const REGULAR_FILE = 0o100000;
@@ -96,12 +97,15 @@ export async function writeFetchedFile(input: {
   file: BoxFile;
   content: AsyncIterable<Uint8Array>;
   sent?: { executable: boolean; blob: string };
-}): Promise<"written" | "unchanged"> {
+}): Promise<"written" | "unchanged" | "kept"> {
   const { root, file, sent } = input;
   const mode = modeBits(file.mode);
   if (!isRegularFile(mode)) throw new RefusedFileError("it is not a regular file");
   const executable = (mode & 0o111) !== 0;
   const draft = path.join(await safeParent(root, file.path), `.mergestorm-fetch-${randomUUID()}`);
+  const target = path.join(root, file.path);
+  const privateFile = looksLikeSecretFile(file.path);
+  if (privateFile && (await lstatOrNull(target))) return "kept";
   try {
     const handle = await open(draft, "wx", 0o600);
     let size = 0;
@@ -115,9 +119,20 @@ export async function writeFetchedFile(input: {
     }
     if (size !== file.size) throw new IncompleteFileError(`${size} of ${file.size} bytes arrived`);
     if (sent && sent.executable === executable && (await blobId(draft, size, sent.blob.length)) === sent.blob) return "unchanged";
-    await chmod(draft, executable ? 0o755 : 0o644);
+    await chmod(draft, privateFile ? 0o600 : executable ? 0o755 : 0o644);
     await safeParent(root, file.path);
-    await rename(draft, path.join(root, file.path));
+    if (privateFile) {
+      try {
+        await link(draft, target);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") return "kept";
+        if (["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code ?? "")) {
+          throw new RefusedFileError("saving a private file without overwriting local changes requires hard links on this filesystem");
+        }
+        throw error;
+      }
+    } else await rename(draft, target);
     return "written";
   } finally {
     await rm(draft, { force: true });
@@ -172,6 +187,10 @@ export async function fetchFiles(options: FetchOptions): Promise<FetchResult> {
           throw error;
         });
         if (outcome === "unchanged") continue;
+        if (outcome === "kept") {
+          result.keptSecrets.push(current.path);
+          continue;
+        }
         result.written += 1;
         result.bytes += current.size;
       } catch (error) {

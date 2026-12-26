@@ -395,6 +395,19 @@ const VORTEX_SKIP_BLOCKERS: Readonly<Record<string, string>> = {
   repo_disabled: VORTEX_REPO_DISABLED,
 };
 
+const VORTEX_OFF_SKIP_REASONS: ReadonlySet<string> = new Set(["auto_review_off", "ignored_author", "repo_disabled"]);
+
+function aloneInItsStack(stack: StackDto): boolean {
+  return !stack.unit && stack.layers.filter((layer) => !isTerminalLayer(layer)).length === 1;
+}
+
+function nothingWaitsForReview(stack: StackDto, layer: StackLayerDto, skipReason: string): boolean {
+  if (!VORTEX_OFF_SKIP_REASONS.has(skipReason) || !aloneInItsStack(stack)) return false;
+  if (stack.autoEnqueueWhenReady === false) return true;
+  return stack.autoEnqueueWhenReady === true && stack.autoLandIgnoredBots === true && skipReason === "ignored_author" &&
+    autoLandWaitOn(stack, layer)?.reason !== "vortex_not_green";
+}
+
 function vortexRetryScheduled(layer: StackLayerDto): boolean {
   const review = layer.vortexReview;
   const reason = review?.skip_reason?.trim();
@@ -428,6 +441,17 @@ function startReviewCommand(stack: StackDto, layer: StackLayerDto): string {
   return `mergestorm pr ${stack.owner}/${stack.repo}#${layer.prNumber} --start${layer.headSha ? ` --head ${layer.headSha}` : ""}`;
 }
 
+function ignoredBotsLandingSteps(stack: StackDto): string {
+  const slug = `${stack.owner}/${stack.repo}`;
+  if (stack.autoLandIgnoredBots === true) {
+    return ` "Auto land ignored bots without a review" is on for ${slug}, but Auto land still asks for a review of this PR: it may be stacked with others, its author may not be a bot account, or an earlier review may hold it back.`;
+  }
+  if (stack.autoLandIgnoredBots === false && aloneInItsStack(stack)) {
+    return ` The human can also let PRs by the bots on that list land without a review: "Auto land ignored bots without a review" in the dashboard under Settings → Merging, or mergestorm settings --repo ${slug} --auto-land-bots on (without --repo for the whole account). That is their decision, so tell them and do not turn it on yourself.`;
+  }
+  return "";
+}
+
 function vortexSkippedSteps(stack: StackDto, layer: StackLayerDto, skipReason: string): string {
   const head = layer.headSha ?? "its live head";
   const startOne = `start a review with ${startReviewCommand(stack, layer)} or the MCP tool review_start_pr`;
@@ -451,7 +475,7 @@ function vortexSkippedSteps(stack: StackDto, layer: StackLayerDto, skipReason: s
     return `${lead} Tell the human: turning auto-review on (mg stack set ${stack.id} --auto-review on, or the account setting in the dashboard) queues a review of this head by itself. To review only this head and leave auto-review off, ${startOne}.${sinceTurnedOn}`;
   }
   if (skipReason === "ignored_author") {
-    return `Vortex skipped #${layer.prNumber} at ${head} because the PR's author is on the account's ignored authors list, so Auto land waits for a review that will not come. Do not patch or push for this. To review this head once, ${startOne}. To have this author's PRs reviewed by themselves, tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings.`;
+    return `Vortex skipped #${layer.prNumber} at ${head} because the PR's author is on the account's ignored authors list, so Auto land waits for a review that will not come. Do not patch or push for this. To review this head once, ${startOne}. To have this author's PRs reviewed by themselves, tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings.${ignoredBotsLandingSteps(stack)}`;
   }
   if (skipReason === "repo_disabled") {
     return `Vortex skipped #${layer.prNumber} at ${head} because reviews are turned off for ${stack.owner}/${stack.repo}, so Auto land waits for a review that will not come. Do not patch or push for this, and starting a review will not run one while the repository is off. Tell the human to turn the repository on in the Mergestorm dashboard; after that a push or ${startReviewCommand(stack, layer)} runs the review.`;
@@ -625,7 +649,7 @@ function layerAttention(
     if (!queueJudges && pendingCiLeftForPerson(stack, layer)) return hardBlock(CI_DID_NOT_FINISH_BLOCKER, "ci_failed");
     if (!queueJudges && quotaSkippedReview(layer)) return hardBlock(VORTEX_REVIEW_OUT_OF_QUOTA, "vortex_out_of_quota");
     const vortexSkip = queueJudges ? null : vortexIdleSkipBlocker(layer);
-    if (vortexSkip) return hardBlock(vortexSkip.blocker, "vortex_skipped");
+    if (vortexSkip && !nothingWaitsForReview(stack, layer, vortexSkip.skipReason)) return hardBlock(vortexSkip.blocker, "vortex_skipped");
     const seam = seamGateBlocker(stack, layer);
     if (seam) return hardBlock(seam.blocker, seam.reason);
     if (unitAbandonedUnder(stack, layer)) {
@@ -1080,6 +1104,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       skipReason: vortexSkip.skipReason,
+      ...(vortexSkip.skipReason === "ignored_author" && stack.autoLandIgnoredBots !== undefined ? { autoLandIgnoredBots: stack.autoLandIgnoredBots } : {}),
       steps: vortexSkippedSteps(stack, layer, vortexSkip.skipReason),
     };
   }

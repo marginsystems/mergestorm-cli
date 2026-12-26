@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { BoxApiError, type BoxApi, type BoxFile } from "./box-api.js";
-import { fetchFiles, refusalReason } from "./fetch-files.js";
+import { fetchFiles, refusalReason, writeFetchedFile } from "./fetch-files.js";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
@@ -98,6 +98,33 @@ test("a withheld secret keeps its local content", async (t) => {
   const result = await fetch(["**"], [".env"]);
   assert.deepEqual([result.keptSecrets, result.failed, asked], [[".env"], [], []]);
   assert.equal(readFileSync(path.join(root, ".env"), "utf8"), "LOCAL");
+});
+
+test("a broad fetch keeps ignored secrets and creates private files with owner-only access", async (t) => {
+  const { root, asked, fetch } = setup(t, { ".env": "remote", "service.KEY": "new", ".env.example": "template" });
+  writeFileSync(path.join(root, ".gitignore"), ".env\n");
+  writeFileSync(path.join(root, ".env"), "local");
+  const result = await fetch(["**"]);
+  assert.deepEqual(result.keptSecrets, [".env"]);
+  assert.deepEqual(result.failed, []);
+  assert.deepEqual(asked.sort(), [".env.example", "service.KEY"]);
+  assert.equal(readFileSync(path.join(root, ".env"), "utf8"), "local");
+  assert.equal(readFileSync(path.join(root, "service.KEY"), "utf8"), "new");
+  assert.equal(statSync(path.join(root, "service.KEY")).mode & 0o777, 0o600);
+  assert.equal(statSync(path.join(root, ".env.example")).mode & 0o777, 0o644);
+});
+
+test("a secret created locally during a download wins", async (t) => {
+  const { root } = setup(t, {});
+  const key = path.join(root, "id_ed25519");
+  async function* download() {
+    yield Buffer.from("remote");
+    writeFileSync(key, "local");
+  }
+  const outcome = await writeFetchedFile({ root, file: { path: "id_ed25519", size: 6, mode: 0o755 }, content: download() });
+  assert.equal(outcome, "kept");
+  assert.equal(readFileSync(key, "utf8"), "local");
+  assert.equal(readdirSync(root).some((name) => name.startsWith(".mergestorm-fetch-")), false);
 });
 
 test("a short file is asked for once more, and a lost box ends the downloads", async (t) => {

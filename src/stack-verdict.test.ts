@@ -65,6 +65,11 @@ const approved = {
   vortexReview: { status: "done" as const, skip_reason: null, pass: 1, head_sha: HEAD, phase: null,
     started_at: null, settled_at: ago(1), stoppable: false, source: "pr_reviews" as const },
 };
+const byIgnoredAuthor = {
+  reviewStatus: "none" as const, vortexStatus: "skipped" as const,
+  vortexReview: { status: "skipped" as const, skip_reason: "ignored_author", pass: 1, head_sha: HEAD, phase: null,
+    started_at: null, stoppable: false, source: "pr_reviews" as const },
+};
 const ciBounce = entry({
   id: "bounce", state: "bounced", position: 0, attempts: 1, verifyHeadSha: HEAD,
   bounceDetail: { kind: "ci_failure", headSha: HEAD, failingCheck: "lint" }, finishedAt: ago(2),
@@ -100,6 +105,10 @@ const CASES: Case[] = [
     autoLandOff: { reason: "cancelled", entryId: null, at: ago(3) } }) },
   { name: "Vortex reviewing the head", stack: stack([layer({ vortexStatus: "reviewing", agentsBusy: { vortex: true, cyclone: false, headSha: HEAD } })],
     { autoEnqueueWhenReady: true }) },
+  { name: "an ignored author's PR with Auto land off", stack: stack([layer(byIgnoredAuthor)], { autoEnqueueWhenReady: false }) },
+  { name: "an ignored author's PR with Auto land on", stack: armed("vortex_not_green", 5, [layer(byIgnoredAuthor)]) },
+  { name: "an ignored author's PR that may land without a review", stack: { ...armed("ci_pending", 5, [layer({ ...byIgnoredAuthor, ...pendingCi })]), autoLandIgnoredBots: true } },
+  { name: "an ignored author's PR that may not land without a review", stack: { ...armed("vortex_not_green", 5, [layer(byIgnoredAuthor)]), autoLandIgnoredBots: true } },
   { name: "a draft PR", stack: stack([layer({ draft: true })]) },
   { name: "a landed stack", stack: stack([layer({ state: "merged" })]) },
   { name: "a stack closed without landing", stack: stack([layer({ state: "closed" })]) },
@@ -319,6 +328,10 @@ test("every verdict names a state, a reason and who moves next", () => {
     "Auto land settling": ["waiting", "settle_ready", "auto_land"],
     "Auto land switched off by a cancelled entry": ["attention", "auto_land_switched_off", "person"],
     "Vortex reviewing the head": ["waiting", "vortex_reviewing", "vortex"],
+    "an ignored author's PR with Auto land off": ["waiting", "auto_land_off", "person"],
+    "an ignored author's PR with Auto land on": ["attention", "vortex_skipped", "person"],
+    "an ignored author's PR that may land without a review": ["waiting", "ci_pending", "ci"],
+    "an ignored author's PR that may not land without a review": ["attention", "vortex_skipped", "person"],
     "a draft PR": ["attention", "draft_pr", "person"],
     "a landed stack": ["landed", "landed", null],
     "a stack closed without landing": ["gone", "closed", null],

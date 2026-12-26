@@ -41,6 +41,7 @@ const REPO_FLAG_LABELS: Readonly<Record<RepoSettingsKey, string>> = {
   auto_patch_enabled: "Auto patch",
   auto_review_enabled: "Auto review",
   auto_land_default: "Auto land (new stacks)",
+  auto_land_ignored_bots: "Auto land ignored bots without a review",
   merge_queue_batch_enabled: "Merge queue batching",
   merge_queue_batch_size: "Merge queue batch size (pull requests)",
   merge_queue_lands_alone_paths: "Merge queue lands-alone paths",
@@ -106,7 +107,7 @@ function parseRepoSettingsArgs(slug: string, args: string[]): SettingsArgs {
     }
     if (!(REPO_SETTINGS_KEYS as readonly string[]).includes(key)) {
       throw new CommandError(
-        `${flag} is an account setting. With --repo only --auto-patch, --auto-review, --auto-land, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --issue-review and --issue-auto-review can be set.`,
+        `${flag} is an account setting. With --repo only --auto-patch, --auto-review, --auto-land, --auto-land-bots, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --issue-review and --issue-auto-review can be set.`,
         2,
         "usage",
       );

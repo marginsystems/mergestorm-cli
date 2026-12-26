@@ -537,6 +537,7 @@ export type StackDto = {
    * repository setting, or the account. Absent while Auto review is on.
    */
   vortexReviewOff?: VortexReviewOffReason;
+  autoLandIgnoredBots?: boolean;
   cycloneConflictOff?: CycloneConflictOffReason;
   cycloneCiOff?: CycloneCiOffReason;
   infrastructureInstallUserId?: string | null;
@@ -614,6 +615,8 @@ export const AUTO_LAND_WAITS = {
   land_pr_head_unexplained: { words: "GitHub's activity list for the stack trunk does not show the push that made the land PR head", mover: "github", escalation: "aged" },
   conflict_unchanged: { words: "the merge queue bounced this PR for a conflict, and neither the PR nor its base has changed since", mover: "person", escalation: "aged" },
   land_pr_closed: { words: "the land PR was closed without merging, and Auto land waits for someone to open it again or for a push to the stack branch", mover: "person", escalation: "aged" },
+  bot_pr_untested: { words: "no check has passed on this head, and Vortex does not review this bot's pull requests", mover: "ci", escalation: "aged" },
+  bot_pr_push_unreviewed: { words: "someone other than the bot pushed to this PR's branch, and Vortex has not reviewed it", mover: "person", escalation: "aged" },
   land_pr_unavailable: { words: "the land PR cannot be opened or found", mover: "person", escalation: "aged" },
   github_unreadable: { words: "Mergestorm cannot read this PR from GitHub", mover: "github", escalation: "aged" },
   land_gate_failed: { words: "the check before landing keeps failing with an error", mover: "auto_land", escalation: "aged" },
@@ -984,6 +987,7 @@ export type StackRepairHint =
     headSha: string | null;
     branch: string;
     skipReason: string;
+    autoLandIgnoredBots?: boolean;
     steps: string;
   }
   | {

@@ -1602,11 +1602,35 @@ for (const [vortexReviewOff, words] of [
     const h = harness({
       ...stack([layer({ vortexStatus: "skipped", vortexReview: { ...quotaSkipped, skip_reason: "auto_review_off" } })]),
       vortexReviewOff,
+      autoLandIgnoredBots: false,
     });
     const result = await pollStackWatch(cfg, "stack", h.options);
     assert.equal(result.status, "attention");
     assert.equal(result.blocker, "Vortex auto-review is off, so this head was not reviewed");
     assert.match(result.repair?.steps ?? "", words);
+    assert.equal("autoLandIgnoredBots" in result.repair!, false);
+  });
+}
+
+for (const [setting, autoLandIgnoredBots, words] of [
+  ["off", false, / The human can also let PRs by the bots on that list land without a review: "Auto land ignored bots without a review" in the dashboard under Settings → Merging, or mergestorm settings --repo owner\/repo --auto-land-bots on \(without --repo for the whole account\)\. That is their decision, so tell them and do not turn it on yourself\.$/],
+  ["on", true, / "Auto land ignored bots without a review" is on for owner\/repo, but Auto land still asks for a review of this PR: it may be stacked with others, its author may not be a bot account, or an earlier review may hold it back\.$/],
+  ["unknown", undefined, / tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings\.$/],
+  ["off, below another open PR", false, / tell the human to remove the author from the ignored authors list in the Mergestorm dashboard settings\.$/],
+] as const) {
+  test(`the repair for an ignored author says what the setting for ignored bots means here (${setting})`, async () => {
+    const skipped = layer({ vortexStatus: "skipped", vortexReview: { ...quotaSkipped, skip_reason: "ignored_author" } });
+    const above = layer({ prNumber: 43, position: 1, branch: "upper", parentBranch: "feature" });
+    const h = harness({
+      ...stack(setting === "off, below another open PR" ? [skipped, above] : [skipped]),
+      ...(autoLandIgnoredBots === undefined ? {} : { autoLandIgnoredBots }),
+    });
+    const result = await pollStackWatch(cfg, "stack", h.options);
+    assert.equal(result.status, "attention");
+    assert.ok(result.repair?.kind === "vortex_skipped");
+    assert.match(result.repair.steps, words);
+    assert.equal(result.repair.autoLandIgnoredBots, autoLandIgnoredBots);
+    assert.equal("autoLandIgnoredBots" in result.repair, autoLandIgnoredBots !== undefined);
   });
 }
 

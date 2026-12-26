@@ -20,6 +20,7 @@ test("stars stay in one folder, double stars cross folders, the rest is literal"
     ["**/*.xml", ["a.xml", "x/y/a.xml"], ["a.xmlx"]],
     ["a/**/b?.js", ["a/b1.js", "a/x/y/b2.js"], ["a/b.js", "ab1.js"]],
     ["app/[slug]/a+(1).png", ["app/[slug]/a+(1).png"], ["app/s/a+(1).png"]],
+    ["literal/?.{png,jpg}", ["literal/😀.{png,jpg}"], ["literal/a.png", "literal/a.jpg"]],
     ["**/**/x", ["x", "a/b/x"], ["a/xx"]],
   ];
   for (const [pattern, yes, no] of cases) {

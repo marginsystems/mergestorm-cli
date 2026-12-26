@@ -37,8 +37,12 @@ export function runHasEnded(status: RunStatus): boolean {
   return typeof status.exit_code === "number" || (status.signal ?? null) !== null || ENDED_STATES.has(status.state);
 }
 
+export function runTimedOut(status: RunStatus): boolean {
+  return TIMEOUT_STATES.has(status.state);
+}
+
 export function exitCodeOf(status: RunStatus): number {
-  if (TIMEOUT_STATES.has(status.state)) return TIMEOUT_EXIT;
+  if (runTimedOut(status)) return TIMEOUT_EXIT;
   if (typeof status.exit_code === "number") return status.exit_code;
   const signal = typeof status.signal === "string" ? LINUX_SIGNALS[status.signal] : status.signal;
   if (typeof signal === "number") return 128 + signal;

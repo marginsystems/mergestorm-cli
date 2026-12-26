@@ -323,6 +323,35 @@ test("a dropped read neither loses nor repeats output", async (t) => {
   assert.equal(box.runs.size, 1);
 });
 
+test("a stop during config loading prevents the first request and removes the signal listeners", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    const run = start(box, root, ["--", "true"]);
+    run.signals.emit(signal);
+    assert.equal(await run.done, code);
+    assert.match(run.text.err, /stopped before the command ran/);
+    assert.deepEqual(run.signals.eventNames(), []);
+  }
+  assert.deepEqual(box.calls, []);
+});
+
+test("the status frame distinguishes a remote timeout from exit 124", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  for (const state of ["timed_out", "exited"]) {
+    box.intercept = (call, res) => {
+      if (call !== "GET /:id/http/runs/:run") return false;
+      res.end(encodeFrame(STATUS_FRAME, Buffer.from(JSON.stringify({ state, exit_code: 124, signal: null, next: 0 }))));
+      return true;
+    };
+    const run = start(box, root, ["--json", "--", "exit 124"]);
+    assert.equal(await run.done, 124);
+    const summary = JSON.parse(run.text.err.trim().split("\n").at(-1)!);
+    assert.equal(summary.timed_out, state === "timed_out");
+  }
+});
+
 test("the first Ctrl-C is passed on and the output goes on until the command ends", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });

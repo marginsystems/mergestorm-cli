@@ -16,6 +16,7 @@ export const BEARER_SETTINGS = [
   { key: "issue_review_enabled", flag: "--issue-review", label: "Vortex issue reviews" },
   { key: "issue_auto_review_enabled", flag: "--issue-auto-review", label: "Vortex issue auto review" },
   { key: "auto_land_default", flag: "--auto-land", label: "Auto land (new stacks)" },
+  { key: "auto_land_ignored_bots", flag: "--auto-land-bots", label: "Auto land ignored bots without a review" },
   { key: "auto_land_settle_seconds", flag: "--auto-land-settle", label: "Auto land settle (seconds)", kind: "seconds", min: 15, max: 300 },
   { key: "merge_queue_batch_enabled", flag: "--merge-queue-batch", label: "Merge queue batching" },
   { key: "merge_queue_batch_size", flag: "--merge-queue-batch-size", label: "Merge queue batch size (pull requests)", kind: "count", min: 2, max: 10 },

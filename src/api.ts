@@ -347,6 +347,7 @@ export const REPO_SETTINGS_SWITCH_KEYS = [
   "auto_patch_enabled",
   "auto_review_enabled",
   "auto_land_default",
+  "auto_land_ignored_bots",
   "merge_queue_batch_enabled",
   "merge_queue_overdrive",
   "merge_queue_stewardess",

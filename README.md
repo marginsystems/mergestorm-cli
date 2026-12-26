@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.93`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.94`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.93                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.94                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.93: queue front moves a PR ahead                   │
+│       ▀       New in v0.3.94: Box fetch keeps local secrets                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -302,8 +302,8 @@ mergestorm box stop                                  # end this worktree's machi
 - **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
 - **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
 - **A real graphics card.** `--size nvidia` runs the command on Windows with an NVIDIA L4 and 4 vCPU, to measure or look at WebGL and WebGPU pages. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
-- **Stopping.** The first Ctrl-C (or SIGTERM) stops the command and keeps printing until it ends. A second one kills it and exits at once.
-- **`--json`** prints a summary (`box_id`, `exit_code`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. stdout stays the command's own.
+- **Stopping.** The first Ctrl-C (or SIGTERM) requests a stop and keeps printing until the command ends. A second one requests a forced stop and exits without waiting for confirmation.
+- **`--json`** prints a summary (`box_id`, `exit_code`, `timed_out`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. `timed_out` is true only when the box reports a timeout. A command can also exit with 124 on its own. stdout stays the command's own.
 
 `mergestorm skill install mergestorm-run --claude` (or `--cursor`, `--agents`) copies a skill into the repository that makes a coding agent send its tests, builds and typechecks to a machine by itself.
 

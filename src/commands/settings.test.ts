@@ -38,6 +38,7 @@ const SETTINGS_BODY = {
   vortex_swarm_mode: "off" as const,
   vortex_swarm_max_enabled: false,
   auto_land_default: false,
+  auto_land_ignored_bots: false,
   auto_land_settle_seconds: 60,
   merge_queue_batch_enabled: false,
   merge_queue_batch_size: 4,
@@ -61,6 +62,10 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--cyclone-patch-unverified=off"], "patch", { cyclone_patch_unverified_languages: false }],
     [["--auto-land", "on"], "all", { json: false, patch: { auto_land_default: true } }],
     [["--auto-land=off"], "patch", { auto_land_default: false }],
+    [["--auto-land-bots", "on"], "all", { json: false, patch: { auto_land_ignored_bots: true } }],
+    [["--auto-land-bots=off"], "patch", { auto_land_ignored_bots: false }],
+    [["--repo", "acme/app", "--auto-land-bots", "on"], "repo", { owner: "acme", repo: "app", patch: { auto_land_ignored_bots: true } }],
+    [["--repo=acme/app", "--auto-land-bots=inherit"], "repo", { owner: "acme", repo: "app", patch: { auto_land_ignored_bots: null } }],
     [["--merge-queue-batch", "on", "--merge-queue-batch-size", "6"], "all",
       { json: false, patch: { merge_queue_batch_enabled: true, merge_queue_batch_size: 6 } }],
     [["--merge-queue-batch=off"], "patch", { merge_queue_batch_enabled: false }],
@@ -529,13 +534,14 @@ test("cmdSettings --repo with a flag PATCHes that repository and prints the stor
   globalThis.fetch = async (input, init) => {
     urls.push(`${init?.method ?? "GET"} ${String(input)}`);
     assert.deepEqual(JSON.parse(String(init?.body)), { auto_patch_enabled: false });
-    return new Response(JSON.stringify(REPO_BODY), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ...REPO_BODY, auto_land_ignored_bots: true }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   const text = stripAnsi(await captureLog(() => cmdSettings(["--repo", "acme/app", "--auto-patch", "off"])));
   assert.deepEqual(urls, ["PATCH https://api.example.test/api/v1/settings/repos/acme/app"]);
   assert.match(text, /acme\/app/);
   assert.match(text, /Auto patch\s+off/);
   assert.match(text, /Auto review\s+inherit \(follows the account\)/);
+  assert.match(text, /Auto land ignored bots without a review\s+on/);
 });
 
 test("cmdSettings --repo without a flag shows only that repository", async () => {
