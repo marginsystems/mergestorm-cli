@@ -425,6 +425,40 @@ test("Ctrl-C while waiting for a machine stops asking and leaves the box to othe
   assert.equal(box.runs.size, 0);
 });
 
+test("admission retries only the request and starts the command exactly once", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const errors = ["too_many_boxes", "box_queue_full"];
+  box.intercept = (call, res) => {
+    if (call !== "POST /" || !errors.length) return false;
+    res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify({ error: errors.shift() }));
+    return true;
+  };
+  const run = start(box, root, ["--", "cat a.txt"]);
+  assert.equal(await run.done, 0);
+  assert.equal(run.text.out, "a");
+  assert.match(run.text.err, /waiting for space in the machine queue/);
+  assert.equal(box.calls.filter(call => call === "POST /").length, 3);
+  assert.equal(box.calls.filter(call => call === "POST /:id/http/runs").length, 1);
+});
+
+test("Ctrl-C while the queue is full stops before the command starts", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  box.intercept = (_call, res) => {
+    res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify({ error: "box_queue_full" }));
+    return true;
+  };
+  const run = start(box, root, ["--wait", "5", "--", "true"]);
+  while (!run.text.err.includes("waiting for space")) {
+    if (await Promise.race([run.done.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5))])) break;
+  }
+  run.signals.emit("SIGINT");
+  assert.equal(await run.done, 130);
+  assert.match(run.text.err, /stopped before the command ran/);
+  assert.ok(box.calls.every(call => call === "POST /"));
+});
+
 test("without a machine the command does not run anywhere and the exit is 75", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });
@@ -454,9 +488,9 @@ test("without a machine the command does not run anywhere and the exit is 75", a
     res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify({ error: "too_many_boxes", message }));
     return true;
   };
-  const full = start(box, root, command);
+  const full = start(box, root, ["--wait", "0", ...command]);
   assert.equal(await full.done, 75);
-  assert.match(full.text.err, /can have 2 Mergestorm machines at once.*mergestorm box list.*Other sessions may be using them.*mergestorm box stop <id>.*only if it is yours[\s\S]*the command did not run/);
+  assert.match(full.text.err, /No machine was free within 0 seconds[\s\S]*the command did not run/);
   assert.equal(existsSync(path.join(root, "ran-here")), false);
   assert.equal(box.runs.size, 0);
 });

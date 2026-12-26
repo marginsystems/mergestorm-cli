@@ -59,8 +59,12 @@ export class BoxApiError extends Error {
     if (fields.retryAfterSeconds !== undefined) this.retryAfterSeconds = fields.retryAfterSeconds;
   }
 
+  get queueFull(): boolean {
+    return this.status === 429 && (this.code === "box_queue_full" || this.code === "too_many_boxes");
+  }
+
   get retryable(): boolean {
-    return this.code !== "too_many_boxes" && (this.status === 0 || RETRYABLE_STATUSES.has(this.status));
+    return !this.queueFull && (this.status === 0 || RETRYABLE_STATUSES.has(this.status));
   }
 }
 

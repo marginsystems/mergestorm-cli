@@ -342,10 +342,6 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
 export function boxFailureText(error: unknown): string {
   if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm machines are not available on this account yet.";
   if (error instanceof BoxApiError && error.code === "nvidia_not_available") return "Machines with an NVIDIA card are not available on this account.";
-  if (error instanceof BoxApiError && error.code === "too_many_boxes") {
-    const reason = error.message === error.code ? "This account has no room for another Mergestorm machine." : error.message;
-    return `${reason} See them with \`mergestorm box list\`. Other sessions may be using them: stop one with \`mergestorm box stop <id>\` only if it is yours.`;
-  }
   return error instanceof Error ? error.message : String(error);
 }
 

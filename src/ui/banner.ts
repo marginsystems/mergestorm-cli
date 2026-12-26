@@ -329,6 +329,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.96": [
     "MCP opens private remote browsers",
   ],
+  "0.3.97": [
+    "run waits for room in a full queue",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

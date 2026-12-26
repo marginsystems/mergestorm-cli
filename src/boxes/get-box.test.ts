@@ -13,6 +13,7 @@ function setup(answers: (Box | Error)[], pollMs = 25_000) {
   let time = 0;
   const said: string[] = [];
   const waits: number[] = [];
+  const requests: BoxRequest[] = [];
   const stopped: string[] = [];
   const next = (): Box => {
     const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
@@ -20,7 +21,10 @@ function setup(answers: (Box | Error)[], pollMs = 25_000) {
     return answer;
   };
   const api = {
-    request: async () => next(),
+    request: async (input: BoxRequest) => {
+      requests.push(input);
+      return next();
+    },
     get: async (_id: string, wait: number) => {
       waits.push(wait);
       time += Math.min(pollMs, wait * 1000);
@@ -33,13 +37,44 @@ function setup(answers: (Box | Error)[], pollMs = 25_000) {
   } as unknown as BoxApi;
   const clock = { now: () => time, sleep: async (ms: number) => void (time += ms) };
   const start = (waitSeconds = 600, workspace: BoxRequest = WORKSPACE) => getBox({ api, workspace, waitSeconds, clock, say: (line) => said.push(line) });
-  return { said, waits, stopped, start, now: clock.now };
+  return { said, waits, requests, stopped, start, now: clock.now };
 }
 
 test("a running box is returned without a word", async () => {
   const { start, said, waits } = setup([box({ state: "running", waiting_for: null })]);
   assert.equal((await start()).id, "b1");
   assert.deepEqual([said, waits], [[], []]);
+});
+
+test("a full queue backs off past the first answer limit and keeps the same workspace", async () => {
+  for (const code of ["box_queue_full", "too_many_boxes"]) {
+    const full = new BoxApiError("full", { status: 429, code, retryAfterSeconds: 12 });
+    const { start, said, requests, waits, now } = setup([full, full, full, box({}), box({ state: "running" })]);
+    assert.equal((await start(45)).id, "b1");
+    assert.deepEqual(requests, Array(4).fill(WORKSPACE));
+    assert.deepEqual(said, ["waiting for space in the machine queue", "waiting for a free machine"]);
+    assert.deepEqual(waits, [9]);
+    assert.equal(now(), 45_000);
+  }
+});
+
+test("queue retries end at the wait deadline without placing a late request", async () => {
+  const full = new BoxApiError("full", { status: 429, code: "box_queue_full" });
+  const { start, requests, waits, stopped, now } = setup([full]);
+  await assert.rejects(start(3), /No machine was free within 3 seconds/);
+  assert.equal(now(), 3000);
+  assert.equal(requests.length, 3);
+  assert.deepEqual([waits, stopped], [[], []]);
+});
+
+test("a real billing or entitlement refusal ends the queue wait immediately", async () => {
+  for (const [status, code] of [[403, "gpu_daily_limit"], [402, "balance"], [402, "cap"], [403, "boxes_not_available"]] as const) {
+    const denied = new BoxApiError(code, { status, code });
+    const { start, requests, now } = setup([new BoxApiError("full", { status: 429, code: "box_queue_full" }), denied]);
+    await assert.rejects(start(), (error) => error === denied);
+    assert.equal(requests.length, 2);
+    assert.equal(now(), 500);
+  }
 });
 
 test("the wait says what it waits for, once each, and rides over a lost connection", async () => {

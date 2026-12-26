@@ -98,6 +98,7 @@ test("a missing object, a box that is not running and a lost box are told apart"
     [410, { error: "box_ended", message: "It is over." }],
     [504, { error: "box_no_answer" }],
     [429, { error: "too_many_boxes" }],
+    [429, { error: "box_queue_full" }],
   ] as const;
   let next = 0;
   const { api } = await serve(t, (_seen, res) => {
@@ -114,6 +115,7 @@ test("a missing object, a box that is not running and a lost box are told apart"
     [410, "box_ended", false, false],
     [504, "box_no_answer", false, true],
     [429, "too_many_boxes", false, false],
+    [429, "box_queue_full", false, false],
   ]);
   assert.equal(errors[2]!.message, "It is over.");
 });

@@ -1,5 +1,5 @@
-import { LONG_POLL_SECONDS, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
-import { withRetry, type Clock } from "./retry.js";
+import { BoxApiError, LONG_POLL_SECONDS, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
+import { pauseBeforeRetry, withRetry, type Clock } from "./retry.js";
 
 const FIRST_ANSWER_LIMIT_MS = 30_000;
 
@@ -31,15 +31,25 @@ function endedText(reason: string | null): string {
   return `The box ended before it was ready${reason ? ` (${reason})` : ""}.`;
 }
 
-export async function getBox(options: GetBoxOptions): Promise<Box> {
+async function requestBox(options: GetBoxOptions, remainingMs: () => number): Promise<Box> {
   const { api, clock, signal } = options;
-  const deadline = clock.now() + options.waitSeconds * 1000;
-  const secondsLeft = (): number => {
-    const left = deadline - clock.now();
-    if (left <= 0) throw new NoBoxError(`No machine was free within ${options.waitSeconds} seconds.`);
-    return Math.ceil(left / 1000);
-  };
-  let box = await withRetry(() => api.request(options.workspace, signal), { clock, signal, giveUpMs: FIRST_ANSWER_LIMIT_MS });
+  for (let failures = 0; ; failures += 1) {
+    signal?.throwIfAborted();
+    const giveUpMs = options.waitSeconds === 0 ? 0 : Math.min(FIRST_ANSWER_LIMIT_MS, remainingMs());
+    try {
+      return await withRetry(() => api.request(options.workspace, signal), { clock, signal, giveUpMs });
+    } catch (error) {
+      if (!(error instanceof BoxApiError && error.queueFull)) throw error;
+      const pause = Math.min(remainingMs(), pauseBeforeRetry(failures, error));
+      if (failures === 0) options.say("waiting for space in the machine queue");
+      await clock.sleep(pause, signal);
+    }
+  }
+}
+
+async function waitForBox(options: GetBoxOptions, remainingMs: () => number): Promise<Box> {
+  const { api, clock, signal } = options;
+  let box = await requestBox(options, remainingMs);
   options.onBox?.(box);
   if (options.workspace.machine === "nvidia" && box.machine !== "nvidia") {
     await api.stop(box.id, signal).catch(() => {});
@@ -47,18 +57,38 @@ export async function getBox(options: GetBoxOptions): Promise<Box> {
   }
   let lastLine = "";
   while (box.state === "waiting") {
-    secondsLeft();
+    remainingMs();
     const line = waitingLine(box);
     if (line !== lastLine) options.say(line);
     lastLine = line;
     const askedAt = clock.now();
     const id = box.id;
-    box = await withRetry(() => api.get(id, Math.min(LONG_POLL_SECONDS, secondsLeft()), signal), { clock, signal });
+    box = await withRetry(() => api.get(id, Math.min(LONG_POLL_SECONDS, Math.ceil(remainingMs() / 1000)), signal), { clock, signal });
     options.onBox?.(box);
-    if (box.state === "waiting" && clock.now() - askedAt < 1000) await clock.sleep(1000, signal);
+    if (box.state === "waiting" && clock.now() - askedAt < 1000) await clock.sleep(Math.min(1000, remainingMs()), signal);
   }
   if (box.state === "ended") {
     throw new NoBoxError(endedText(box.end_reason));
   }
   return box;
+}
+
+export async function getBox(options: GetBoxOptions): Promise<Box> {
+  const waitMs = options.waitSeconds * 1000;
+  const deadline = options.clock.now() + waitMs;
+  const expired = () => new NoBoxError(`No machine was free within ${options.waitSeconds} seconds.`);
+  const remainingMs = () => {
+    const left = deadline - options.clock.now();
+    if (left <= 0) throw expired();
+    return left;
+  };
+  if (waitMs === 0 || waitMs > 2_147_483_647) return waitForBox(options, remainingMs);
+  const timeout = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal;
+  const timer = setTimeout(() => timeout.abort(expired()), waitMs).unref();
+  try {
+    return await waitForBox({ ...options, signal }, remainingMs);
+  } finally {
+    clearTimeout(timer);
+  }
 }
