@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { MergeQueueBatchCiCheckDto, MergeQueueEntryDto } from "./stack-dto.js";
-import { mergeQueueWait, queueEntryNote, queueStalledSeen } from "./stack-queue-wait.js";
+import type { MergeQueueBatchCiCheckDto, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
+import { mergeQueueWait, queueEntryNote, queueStalledSeen, queueStalledSteps } from "./stack-queue-wait.js";
 
 const NOW = Date.parse("2026-12-24T21:30:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -41,4 +41,70 @@ test("an entry's note is the recorded one, else the CI job a claimed entry waits
   assert.equal(queueEntryNote(running([queued("CI scope", 19)], { waitReason: "updating #42 from main" }), NOW), "updating #42 from main");
   assert.equal(queueEntryNote(running(checks, { state: "queued" }), NOW), null);
   assert.equal(queueEntryNote(running(checks, { ci: null }), NOW), null);
+});
+
+const pause = { pausedAt: ago(300), resumesAt: null, reason: "waits for #7", pausedBy: "ada" };
+const PAUSED = "Merge queue paused by ada since 2026-12-24 16:30 UTC, until someone resumes it: waits for #7";
+const ahead = (state: "running" | "waiting", claimed: number) => ({ stackId: "other", state, claimedAt: ago(claimed), waitReason: null });
+
+test("an entry of a paused queue says so and is never stuck, however long it waits and whatever its CI does", () => {
+  const live = running([queued("CI scope", 25)], { waitReason: "ci_pending", claimedAt: ago(400), enqueuedAt: ago(410), pause });
+  for (const [label, entry] of Object.entries({
+    "claimed, with a job no runner takes": live,
+    "claimed, without any CI": { ...live, state: "waiting", ci: null },
+    "queued": { ...live, state: "queued", claimedAt: null, ci: null },
+    "queued behind a claimed entry": { ...live, state: "queued", claimedAt: null, ci: null, aheadInRepo: ahead("running", 400) },
+    "with an end": { ...live, pause: { ...pause, resumesAt: ago(-60) } },
+  } as Record<string, MergeQueueEntryDto>)) {
+    const text = entry.pause!.resumesAt ? PAUSED.replace("someone resumes it", "2026-12-24 22:30 UTC") : PAUSED;
+    assert.deepEqual(mergeQueueWait([entry], NOW), { text, stalled: false, since: pause.pausedAt, waitReason: text }, label);
+    assert.equal(queueEntryNote(entry, NOW), text, label);
+  }
+});
+
+test("after a pause a claimed entry has its full time again before it counts as stuck", () => {
+  const held = (ended: number, checks: MergeQueueBatchCiCheckDto[] = []) =>
+    mergeQueueWait([running(checks, { claimedAt: ago(400), enqueuedAt: ago(410), pause: null, pauseEndedAt: ago(ended) })], NOW)!;
+  assert.equal(held(44).stalled, false);
+  assert.equal(held(44).text, "Merge queue running for 400m, its pause ended 44m ago: no reason recorded");
+  assert.equal(held(45).stalled, true);
+  assert.equal(held(45).since, ago(400));
+  assert.equal(held(45).stallSince, ago(45));
+  assert.equal(queueStalledSeen(held(45), ago(20), NOW), true);
+  assert.equal(queueStalledSeen(held(20), ago(30), NOW), false);
+  const inCi = [{ name: "Core CI", state: "running", startedAt: ago(170), completedAt: null } as const];
+  assert.equal(held(179, inCi).stalled, false);
+  assert.equal(held(180, inCi).stalled, true);
+  assert.match(held(180, inCi).text, /its CI is still in flight past the 180m ceiling$/);
+});
+
+test("a pause that ended before the entry was claimed or queued changes nothing", () => {
+  const claimed = running([], { claimedAt: ago(50), enqueuedAt: ago(60) });
+  assert.deepEqual(mergeQueueWait([{ ...claimed, pause: null, pauseEndedAt: ago(55) }], NOW), mergeQueueWait([claimed], NOW));
+  const waiting = running([], { state: "queued", claimedAt: null, ci: null, enqueuedAt: ago(50) });
+  const wait = mergeQueueWait([{ ...waiting, pause: null, pauseEndedAt: ago(55) }], NOW)!;
+  assert.equal(wait.text, "Queued 50m in the merge queue, not picked up yet");
+  assert.equal(wait.stalled, true);
+  assert.equal(wait.idleSince, null);
+});
+
+test("after a pause a queued entry counts its wait from the moment the queue went on", () => {
+  const entry = (ended: number, overrides: Partial<MergeQueueEntryDto> = {}) => running([], {
+    state: "queued", claimedAt: null, ci: null, enqueuedAt: ago(400), pause: null, pauseEndedAt: ago(ended),
+    repoQueue: { queuedAhead: 0, progressAt: ago(390) }, ...overrides,
+  });
+  const steps = (wait: ReturnType<typeof mergeQueueWait>) => queueStalledSteps(
+    { id: "stack", owner: "acme", repo: "widgets" } as StackDto, { prNumber: 42, branch: "feature" } as StackLayerDto, wait!);
+  assert.equal(mergeQueueWait([entry(44)], NOW)?.stalled, false);
+  const stuck = mergeQueueWait([entry(45)], NOW)!;
+  assert.equal(stuck.stalled, true);
+  assert.equal(stuck.text, "Queued 400m in the merge queue, not picked up yet; its pause ended 45m ago");
+  assert.match(steps(stuck), new RegExp(`nothing is working on it or on an entry ahead of it: the queue's pause ended at ${ago(45)}\\.`));
+  const movedSince = mergeQueueWait([entry(120, { repoQueue: { queuedAhead: 0, progressAt: ago(46) } })], NOW)!;
+  assert.equal(movedSince.text, "Queued 400m in the merge queue, not picked up yet; the queue last moved 46m ago");
+  assert.match(steps(movedSince), /the queue last claimed or finished an entry at/);
+  const behind = (ended: number) => mergeQueueWait([entry(ended, { aheadInRepo: ahead("waiting", 395) })], NOW)!;
+  assert.equal(behind(179).stalled, false);
+  assert.equal(behind(180).stalled, true);
+  assert.equal(behind(180).stallSince, ago(180));
 });

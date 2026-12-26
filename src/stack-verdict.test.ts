@@ -75,6 +75,8 @@ const ciBounce = entry({
   bounceDetail: { kind: "ci_failure", headSha: HEAD, failingCheck: "lint" }, finishedAt: ago(2),
 });
 
+const pause = { pausedAt: ago(300), resumesAt: null, reason: "release day", pausedBy: "ada" };
+
 type Case = { name: string; stack: StackDto; entries?: MergeQueueEntryDto[]; cursor?: StackVerdictCursor };
 
 const CASES: Case[] = [
@@ -89,6 +91,10 @@ const CASES: Case[] = [
   { name: "a queued entry", stack: stack(), entries: [entry()] },
   { name: "an entry running on CI", stack: stack(), entries: [entry({ state: "running", claimedAt: ago(10), attempts: 1, waitReason: "ci_pending" })] },
   { name: "an entry stuck for an hour", stack: stack(), entries: [entry({ state: "running", claimedAt: ago(60), attempts: 1 })] },
+  { name: "an entry of a paused queue", stack: stack(), entries: [entry({ state: "running", claimedAt: ago(310), attempts: 1, pause })] },
+  { name: "an entry of a queue whose pause ends by itself", stack: stack(), entries: [entry({ enqueuedAt: ago(200), pause: { ...pause, resumesAt: ago(-30) } })] },
+  { name: "an entry held on since the pause ended", stack: stack(), entries: [entry({ state: "running", claimedAt: ago(310), attempts: 1, pause: null, pauseEndedAt: ago(15) })] },
+  { name: "an entry not picked up since the pause ended", stack: stack(), entries: [entry({ enqueuedAt: ago(200), pause: null, pauseEndedAt: ago(5) })] },
   { name: "a CI bounce at the head", stack: stack([layer(redCi)]), entries: [ciBounce] },
   { name: "a merge bounce at the head", stack: stack(), entries: [{ ...ciBounce, bounceDetail: { kind: "merge_failed", headSha: HEAD, message: "not mergeable" } }] },
   { name: "a bounce the caller already saw", stack: stack(), entries: [ciBounce], cursor: { bounceId: "bounce", afterFinishedAt: ciBounce.finishedAt } },
@@ -315,6 +321,10 @@ test("every verdict names a state, a reason and who moves next", () => {
     "a queued entry": ["progressing", "queue_queued", "queue"],
     "an entry running on CI": ["progressing", "queue_running", "queue"],
     "an entry stuck for an hour": ["attention", "queue_stalled", "person"],
+    "an entry of a paused queue": ["progressing", "queue_paused", "person"],
+    "an entry of a queue whose pause ends by itself": ["progressing", "queue_paused", "queue"],
+    "an entry held on since the pause ended": ["progressing", "queue_running", "queue"],
+    "an entry not picked up since the pause ended": ["progressing", "queue_queued", "queue"],
     "a CI bounce at the head": ["attention", "ci_failed", "person"],
     "a merge bounce at the head": ["attention", "bounce", "person"],
     "a bounce the caller already saw": ["waiting", "auto_land_off", "person"],
@@ -372,6 +382,9 @@ test("escalatesAt is the first moment the unchanged facts turn into attention", 
   assert.equal(verdictOf("Auto land unable to read checks").escalatesAt, new Date(NOW + 7 * MINUTE).toISOString());
   assert.equal(verdictOf("Auto land waiting on a closed layer").escalatesAt, new Date(NOW + 25 * MINUTE).toISOString());
   assert.equal(verdictOf("a queued entry").escalatesAt, new Date(NOW + 40 * MINUTE).toISOString());
+  assert.equal(verdictOf("an entry of a paused queue").escalatesAt, null);
+  assert.equal(verdictOf("an entry held on since the pause ended").escalatesAt, new Date(NOW + 30 * MINUTE).toISOString());
+  assert.equal(verdictOf("an entry not picked up since the pause ended").escalatesAt, new Date(NOW + 40 * MINUTE).toISOString());
   assert.equal(verdictOf("red CI the caller already saw").escalatesAt, new Date(NOW + 40 * MINUTE).toISOString());
   assert.equal(verdictOf("a clean unarmed stack").escalatesAt, null);
 });

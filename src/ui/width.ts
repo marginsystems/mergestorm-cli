@@ -248,3 +248,14 @@ export function padVisible(line: string, width: number): string {
   const cutWidth = visibleWidth(cut);
   return cutWidth < target ? `${cut}${" ".repeat(target - cutWidth)}` : cut;
 }
+
+export function wrapWords(text: string, width: number): string[] {
+  const [first = "", ...words] = text.trim().split(/\s+/);
+  const lines = [first];
+  for (const word of words) {
+    const longer = `${lines[lines.length - 1]} ${word}`;
+    if (visibleWidth(longer) <= width) lines[lines.length - 1] = longer;
+    else lines.push(word);
+  }
+  return lines;
+}

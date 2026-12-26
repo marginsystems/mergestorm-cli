@@ -12,7 +12,7 @@ import {
   plainServerText,
 } from "./errors.js";
 import { DEFAULT_API_TIMEOUT_MS, fetchText } from "./limited-fetch.js";
-import type { MergeQueueEntryDto, StackDto } from "./stack-dto.js";
+import type { MergeQueueEntryDto, MergeQueueRepoPauseDto, StackDto } from "./stack-dto.js";
 
 export type {
   MergeQueueBounceDetail,
@@ -351,6 +351,7 @@ export const REPO_SETTINGS_SWITCH_KEYS = [
   "merge_queue_batch_enabled",
   "merge_queue_overdrive",
   "merge_queue_stewardess",
+  "merge_queue_merge_commits",
   "issue_review_enabled",
   "issue_auto_review_enabled",
 ] as const;
@@ -1712,11 +1713,20 @@ export async function landNextStack(
   return stackMutation(stackId, "/land-next", "POST", {}, "Failed to land next", cfg);
 }
 
+export type MergeQueueList = { entries: MergeQueueEntryDto[]; pauses: MergeQueueRepoPauseDto[] };
+
 /** List the authenticated user's live merge-queue entries. */
 export async function listMergeQueueEntries(
   cfg?: Config,
   opts?: { stackId?: string },
 ): Promise<MergeQueueEntryDto[]> {
+  return (await readMergeQueue(cfg, opts)).entries;
+}
+
+export async function readMergeQueue(
+  cfg?: Config,
+  opts?: { stackId?: string },
+): Promise<MergeQueueList> {
   const resolved = cfg ?? (await loadConfig());
   const stackId = opts?.stackId?.trim();
   const { status, body, retryAfterSeconds } = await apiFetch(
@@ -1741,13 +1751,13 @@ export async function listMergeQueueEntries(
       `Failed to list merge queue (HTTP ${status}): ${JSON.stringify(body)}`,
     );
   }
-  const entries = (body as { entries?: MergeQueueEntryDto[] }).entries;
+  const { entries, pauses } = (body ?? {}) as Partial<MergeQueueList>;
   if (!Array.isArray(entries)) {
     throw new CommandError(
       `Failed to list merge queue (HTTP 200): ${JSON.stringify(body)}`,
     );
   }
-  return entries;
+  return { entries, pauses: Array.isArray(pauses) ? pauses : [] };
 }
 
 /** Recently reviewed branches/threads (Bearer GET /api/v1/threads). */

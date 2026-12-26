@@ -694,7 +694,18 @@ export function autoLandWaitWords(reason: string): string {
 
 export const MERGE_QUEUE_NEXT_BATCH_NOTE = "waits for the next batch: ";
 
-export function mergeQueueWaitNote(entry: Pick<MergeQueueEntryDto, "waitReason" | "alone">): string | null {
+function utcMinute(iso: string): string {
+  return `${new Date(iso).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function mergeQueuePauseNote(pause: MergeQueuePauseDto): string {
+  const by = pause.pausedBy ? ` by ${pause.pausedBy}` : "";
+  const until = pause.resumesAt ? utcMinute(pause.resumesAt) : "someone resumes it";
+  return `Merge queue paused${by} since ${utcMinute(pause.pausedAt)}, until ${until}${pause.reason ? `: ${pause.reason}` : ""}`;
+}
+
+export function mergeQueueWaitNote(entry: Pick<MergeQueueEntryDto, "waitReason" | "alone" | "pause">): string | null {
+  if (entry.pause) return mergeQueuePauseNote(entry.pause);
   const note = entry.waitReason?.trim() || null;
   return entry.alone && note?.startsWith("held out of batches:") ? null : note;
 }
@@ -799,6 +810,15 @@ export type MergeQueueAloneDto = {
   text: string;
 };
 
+export type MergeQueuePauseDto = {
+  pausedAt: string;
+  resumesAt: string | null;
+  reason: string | null;
+  pausedBy: string | null;
+};
+
+export type MergeQueueRepoPauseDto = MergeQueuePauseDto & { owner: string; repo: string };
+
 export type MergeQueueEntryDto = {
   id: string;
   stackId: string;
@@ -829,6 +849,8 @@ export type MergeQueueEntryDto = {
   repoQueue?: MergeQueueRepoQueueDto | null;
   alone?: MergeQueueAloneDto | null;
   movedToFront?: boolean;
+  pause?: MergeQueuePauseDto | null;
+  pauseEndedAt?: string | null;
 };
 
 export type StackBlocker = {

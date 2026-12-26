@@ -285,6 +285,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--merge-queue-lands-alone <paths>|default|none]  Paths whose changes keep a pull request out of a batch",
       "  [--merge-queue-overdrive on|off]  Account default: batch up to 20 queued pull requests; --repo overrides it per repository",
       "  [--merge-queue-stewardess on|off]  Account default: an agent judges the queued pull requests ahead of time and sends conflicts to Cyclone (uses credits); --repo overrides it per repository",
+      "  [--merge-queue-merge-commits on|off]  Account default: the queue lands a merge commit and leaves the pull request's branch alone, so no CI run starts there after the land; off squashes; --repo overrides it per repository",
       "  [--ignore-bot add <login>|remove <login>|clear]",
       "  [--cyclone-patch-bot add <login>|remove <login>|clear]  Bots whose comments Cyclone patches (default mergestorm-vortex)",
       "  [--vortex-skip-check none|neutral] [--vortex-findings failure|neutral|success]",
@@ -292,7 +293,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  With flags: PATCH those settings and print the stored result",
       "mergestorm settings --repos [--json]    Repository-level settings for every connected repository",
       "mergestorm settings --repo <owner>/<repo> [--auto-patch on|off|inherit] [--auto-review on|off|inherit] [--auto-land on|off|inherit] [--json]",
-      "  Also with --repo: --auto-land-bots, --issue-review, --issue-auto-review, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess",
+      "  Also with --repo: --auto-land-bots, --issue-review, --issue-auto-review, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits",
       "  A repository value beats the account setting; a stack override (mergestorm stack set) beats the repository.",
       "  inherit clears the repository value so the account setting applies. --auto-land seeds new stacks only.",
     ],
@@ -345,12 +346,14 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "queue",
-    summary: "Merge queue: list, add a stack, move it to the front, or remove an entry",
+    summary: "Merge queue: list, add a stack, move it to the front, remove an entry, pause or resume",
     usage: [
       "mergestorm queue [list] [--json]  List live and recent bounced merge-queue entries",
       "mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing",
       "mergestorm queue front <entry-id|stack-id> [--json]  Move a queued stack to the front",
       "mergestorm queue rm <entry-id|stack-id> [--json]  Remove a live queue entry",
+      "mergestorm queue pause <owner/repo> [--reason <text>] [--for <90m|2h|1d>] [--json]  Pause a repository's merge queue",
+      "mergestorm queue resume <owner/repo> [--json]  Resume a paused merge queue",
     ],
     async run(args) {
       await cmdQueue(args);

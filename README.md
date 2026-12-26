@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.94`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.96`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.94                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.96                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.94: Box fetch keeps local secrets                  │
+│       ▀       New in v0.3.96: MCP opens private remote browsers              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -113,6 +113,8 @@ mergestorm queue [list] [--json]  List live and recent bounced merge-queue entri
 mergestorm queue add <stack-id> [--json]  Queue a stack for verified landing
 mergestorm queue front <entry-id|stack-id> [--json]  Move a queued stack to the front of the merge queue (operator-requested)
 mergestorm queue rm <entry-id|stack-id> [--json]  Cancel a live merge-queue entry (operator-requested; turns Auto land off)
+mergestorm queue pause <owner/repo> [--reason <text>] [--for <90m|2h|1d>] [--json]  Pause the merge queue of a repository for everyone who lands there (operator-requested)
+mergestorm queue resume <owner/repo> [--json]  Resume a paused merge queue (operator-requested)
 mergestorm stack create [name]  New local stack layer (optional `--onto` / `--trunk` / `--extend` and policy flags)
 mergestorm stack submit         Push layers, open PRs (with `gh` when it is signed in, else through the Surge App), register via adopt (optional `--extend`, `--server-side`, policy flags)
 mergestorm stack publish        Publish the current branch through Mergestorm with no GitHub credentials (`--base <branch> --extend` to stack, `--status` to read it)
@@ -163,6 +165,17 @@ When a stack hits a recoverable server-side state with no active Vortex or Cyclo
 - `mg queue rm <entry-id|stack-id> [--json]` — operator-requested cancellation of a live merge-queue entry (turns Auto land off with reason `cancelled`; do not re-arm Auto land automatically unless requested).
 
 Closing a stack stays out of automatic recovery, and a missing or closed stack is never treated as a confirmed landing.
+
+### Pausing the merge queue
+
+`mg queue pause <owner/repo>` holds the merge queue of one repository, for every account that lands there. Anyone who can push to the repository on GitHub can pause and resume it.
+
+- While it is paused, no test and no landing starts, and nothing is sent back. Pull requests can still join, move to the front and leave.
+- A CI run that is already going goes on. After the resume the queue reads its result, and lands without another run if the base branch has not moved. A landing that has begun finishes.
+- `--for 2h` ends the pause by itself: a whole number with `m`, `h` or `d`, from 1 minute to 30 days. Without it the pause lasts until someone runs `mg queue resume <owner/repo>`.
+- `--reason "<text>"` (at most 200 characters) is shown wherever the pause is. A second `pause` replaces the reason and the end.
+- `mg queue` shows every paused repository above the entries, and `mg queue --json` has them in `pauses`. `mg queue add` says so when the queue it adds to is paused, and `--json` has that in `pause`.
+- Merging on GitHub and `mg stack land` still work.
 
 ### Closing a stack
 
@@ -307,7 +320,9 @@ mergestorm box stop                                  # end this worktree's machi
 
 `mergestorm skill install mergestorm-run --claude` (or `--cursor`, `--agents`) copies a skill into the repository that makes a coding agent send its tests, builds and typechecks to a machine by itself.
 
-It never runs the command on your computer. When there is no machine, it says that the command did not run and exits 75, and you decide what to do.
+For interactive previews, the [Mergestorm stdio MCP server](https://github.com/marginsystems/mergestorm-mcp) provides `browser_open`, `browser_act`, `browser_snapshot` and `browser_close`. Each open gets a separate box and a muted browser. Use `browser_close` to release that box. Stopping the regular boxes by worktree leaves browser sessions alone.
+
+`mergestorm run` never runs the command on your computer. When there is no machine, it says that the command did not run and exits 75, and you decide what to do.
 
 | Exit | Meaning |
 |------|---------|

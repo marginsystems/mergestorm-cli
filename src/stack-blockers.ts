@@ -1536,6 +1536,7 @@ export function stackBlockerClockStarts(stack: StackDto, entries: readonly Merge
     add(entry.enqueuedAt);
     add(entry.claimedAt);
     add(entry.repoQueue?.progressAt);
+    add(entry.pauseEndedAt);
     add(entry.aheadInRepo?.claimedAt);
     const ci = entry.batch?.ci ?? entry.ci;
     add(ci?.observedAt);

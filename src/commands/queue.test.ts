@@ -119,12 +119,59 @@ describe("queue commands", { concurrency: false }, () => {
     };
 
     const body = await captureJson(() => cmdQueue(["--json"]));
-    assert.deepEqual(body, { entries: [entry] });
+    assert.deepEqual(body, { entries: [entry], pauses: [] });
     assert.deepEqual(calls, [
       {
         url: "https://api.example.test/api/v1/stacks/queue",
         method: "GET",
       },
+    ]);
+  });
+
+  const pause = { pausedAt: "2026-12-26T02:00:00Z", resumesAt: "2026-12-26T04:00:00Z", reason: "release day, see #123", pausedBy: "ada" };
+  const repoPause = { owner: "acme", repo: "widgets", ...pause };
+
+  test("mg queue --json has the paused repositories next to the entries", async () => {
+    configureApi();
+    globalThis.fetch = async () => Response.json({ entries: [], pauses: [repoPause], fingerprint: "f" });
+    assert.deepEqual(await captureJson(() => cmdQueue(["--json"])), { entries: [], pauses: [repoPause] });
+  });
+
+  test("mg queue shows each paused repository once above the entries, and also when nothing is queued", async () => {
+    configureApi();
+    const waitReason = "Merge queue paused by ada since 2026-12-26 02:00 UTC, until 2026-12-26 04:00 UTC: release day, see #123";
+    const held = { ...entry, waitReason, pause };
+    const list = async (entries: MergeQueueEntryDto[]) => {
+      globalThis.fetch = async () => Response.json({ entries, pauses: [repoPause] });
+      return strip(await captureLines(() => cmdQueue([], { canBrowse: () => false })));
+    };
+    const queued = await list([held, { ...held, id: "q2", state: "queued" }]);
+    assert.equal(queued.match(/Merge queue paused by ada/g)?.length, 1);
+    assert.equal(queued.match(/#123/g)?.length, 1);
+    assert.ok(queued.indexOf("mergestorm queue resume acme/widgets") < queued.indexOf("◐ waiting"), queued);
+    assert.match(queued, /◐ waiting +acme\/widgets +\S+ {2}paused$/m);
+    const empty = await list([]);
+    assert.match(empty, /acme\/widgets: Merge queue paused by ada[\s\S]*Nothing queued/);
+  });
+
+  test("a row of a paused queue keeps why its entry left the queue", () => {
+    const left = { ...entry, state: "bounced" as const, waitReason: null, bounceReason: null, pause,
+      bounceDetail: { kind: "restack_conflict" as const, prNumber: 12, headSha: "abc1234567890", conflictPaths: ["a.txt"], message: "" } };
+    assert.match(strip(buildQueueListLines([left])[0]!), /restack conflict — a\.txt {2}#12@abc1234/);
+  });
+
+  test("mg queue pause and resume go to their own commands, wherever --json stands", async () => {
+    configureApi();
+    const posted: Array<[string, unknown]> = [];
+    globalThis.fetch = async (input, init) => {
+      posted.push([String(input), JSON.parse(String(init?.body))]);
+      return Response.json(String(input).endsWith("/pause") ? { pause } : { resumed: true });
+    };
+    assert.deepEqual(await captureJson(() => cmdQueue(["--json", "Pause", "acme/widgets", "--reason", "pause"])), { pause });
+    assert.deepEqual(await captureJson(() => cmdQueue(["resume", "acme/widgets", "--json"])), { resumed: true });
+    assert.deepEqual(posted, [
+      ["https://api.example.test/api/v1/stacks/queue/pause", { owner: "acme", repo: "widgets", reason: "pause" }],
+      ["https://api.example.test/api/v1/stacks/queue/resume", { owner: "acme", repo: "widgets" }],
     ]);
   });
 
@@ -146,6 +193,25 @@ describe("queue commands", { concurrency: false }, () => {
     );
     assert.deepEqual(requestBody, {});
     assert.deepEqual(body, { entry, duplicate: false });
+  });
+
+  test("mg queue add says that the queue is paused, and nothing about it when it is not or the API does not say", async () => {
+    configureApi();
+    const answerWith = (answer: Record<string, unknown>) => {
+      globalThis.fetch = async () => Response.json({ entry, duplicate: false, ...answer });
+    };
+    const add = async (answer: Record<string, unknown>) => {
+      answerWith(answer);
+      return strip(await captureLines(() => cmdQueue(["add", stackId]))).replace(/\s+/g, " ").trim();
+    };
+    const queued = `Queued ${stackId} at position ${entry.position}`;
+    const paused = "acme/widgets: Merge queue paused by ada since 2026-12-26 02:00 UTC, until 2026-12-26 04:00 UTC: release day, see #123 " +
+      "Resume it: mergestorm queue resume acme/widgets";
+    assert.equal(await add({ pause }), `${queued} ${paused}`);
+    assert.equal(await add({ pause, duplicate: true }), `Already queued ${stackId} at position ${entry.position} ${paused}`);
+    for (const answer of [{}, { pause: null }, { pause: {} }]) assert.equal(await add(answer), queued);
+    answerWith({ pause });
+    assert.deepEqual(await captureJson(() => cmdQueue(["add", stackId, "--json"])), { entry, duplicate: false, pause });
   });
 
   test("mg queue rm resolves a stack id to its live entry id", async () => {

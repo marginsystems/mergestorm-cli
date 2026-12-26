@@ -5,6 +5,7 @@ import {
   pollPrVortexReview,
   pollReview,
   PrReviewPollTimeoutError,
+  REVIEW_POLL_INTERVAL_MS,
   reviewRefusalMessage,
   ReviewPollTimeoutError,
   submitReview,
@@ -162,6 +163,50 @@ for (const [name, answer, lastError] of outages) {
     });
   });
 }
+
+function mockPollsAfterTheDeadline(body: Record<string, unknown>) {
+  const polls = mockPolls([{ status: 200, body }]);
+  let looks = 0;
+  return { ...polls, clock: { ...polls.clock, now: () => (looks++ === 0 ? 0 : polls.clock.timeoutMs + polls.clock.now()) } };
+}
+
+test("a wait whose time is up before its first read still reads once and returns a finished review", async () => {
+  const job = mockPollsAfterTheDeadline({ status: "completed" });
+  assert.equal((await pollReview(cfg, "job-1", job.clock)).status, "completed");
+  assert.equal(job.calls(), 1);
+
+  const pass = mockPollsAfterTheDeadline({ status: "completed", head_sha: "abc1234" });
+  assert.equal((await pollPrVortexReview(cfg, "acme", "widgets", 12, pass.clock)).head_sha, "abc1234");
+  assert.equal(pass.calls(), 1);
+});
+
+test("a wait whose time is up before its first read times out with what that read saw", async () => {
+  const job = mockPollsAfterTheDeadline({ status: "in_progress" });
+  await assert.rejects(
+    pollReview(cfg, "job-1", job.clock),
+    (err: unknown) => err instanceof ReviewPollTimeoutError && err.lastRow.status === "in_progress",
+  );
+  assert.equal(job.calls(), 1);
+
+  const pass = mockPollsAfterTheDeadline({ status: "in_progress", head_sha: "abc1234" });
+  await assert.rejects(
+    pollPrVortexReview(cfg, "acme", "widgets", 12, pass.clock),
+    (err: unknown) => err instanceof PrReviewPollTimeoutError && err.lastEnvelope?.head_sha === "abc1234",
+  );
+  assert.equal(pass.calls(), 1);
+});
+
+test("the read of a wait whose time is up gets as long as the pause between two reads", async (t) => {
+  const job = mockPollsAfterTheDeadline({ status: "completed" });
+  const { setTimeout: realSetTimeout } = globalThis;
+  const limits: unknown[] = [];
+  t.mock.method(globalThis, "setTimeout", ((run: () => void, ms: number) => {
+    limits.push(ms);
+    return realSetTimeout(run, ms);
+  }) as typeof setTimeout);
+  await pollReview(cfg, "job-1", job.clock);
+  assert.deepEqual(limits, [REVIEW_POLL_INTERVAL_MS]);
+});
 
 test("a good answer clears the last error from the timeout text", async () => {
   const polls = mockPolls([{ status: 502 }, { status: 200, body: { status: "in_progress" } }]);

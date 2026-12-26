@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { paintSpriteRow, TORNADO_LOGO, TORNADO_LOGO_WIDTH } from "./logo.js";
-import { padVisible, sliceVisible, visibleWidth } from "./width.js";
+import { padVisible, sliceVisible, visibleWidth, wrapWords } from "./width.js";
 
 const ESC = "\u001b";
 
@@ -85,4 +85,11 @@ test("padVisible truncates by cells, not UTF-16 units", () => {
   assert.equal(visibleWidth(padVisible("\u65e5\u672c\u8a9e", 3)), 3);
   assert.equal(padVisible("ab", 4), "ab  ");
   assert.equal(padVisible("\u{1F600}\u{1F600}", 2), "\u{1F600}");
+});
+
+test("wrapWords breaks between words, counts cells and keeps a word that is too long", () => {
+  assert.deepEqual(wrapWords("one two  three", 7), ["one two", "three"]);
+  assert.deepEqual(wrapWords("\u65e5\u672c \u8a9e", 6), ["\u65e5\u672c", "\u8a9e"]);
+  assert.deepEqual(wrapWords("a unbreakable b", 4), ["a", "unbreakable", "b"]);
+  assert.deepEqual(wrapWords("", 4), [""]);
 });

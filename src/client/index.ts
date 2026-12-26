@@ -183,13 +183,13 @@ export {
   type ReviewJobRow,
 } from "../ui/job-envelope.js";
 
-export { cancelMergeQueueEntry, enqueueStack } from "../merge-queue-api.js";
+export { cancelMergeQueueEntry, enqueueStack, pauseOverQueuedStack } from "../merge-queue-api.js";
 export { discoverTrunk } from "../git-stack.js";
 
 export { parseGithubOriginRepo } from "../git.js";
 export { repoNotConnectedMessage } from "../repo-not-connected.js";
 
-export { BOUNCE_KIND_LABELS, deriveStackAgentsBusy, mergeQueueBounceLabel, type StackAgentsBusy } from "../stack-dto.js";
+export { BOUNCE_KIND_LABELS, deriveStackAgentsBusy, mergeQueueBounceLabel, mergeQueuePauseNote, type StackAgentsBusy } from "../stack-dto.js";
 
 export {
   STACK_WATCH_SCHEMA,
@@ -297,6 +297,7 @@ export {
 } from "../web-api.js";
 
 export { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
+export { BrowserCleanupError, createBrowserClient, type BrowserAction, type BrowserClient, type BrowserConnection, type BrowserFrame, type BrowserOptions } from "../boxes/browser.js";
 export { boxKey } from "../boxes/workspace.js";
 export { stopEach, worktreeBoxes } from "../commands/box.js";
 export {

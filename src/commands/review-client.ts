@@ -532,7 +532,7 @@ export async function pollPrVortexReview(
     if (waitMs > 0) await wait(waitMs, opts.signal);
   };
 
-  while (now() < deadline) {
+  do {
     query.set("wait", String(Math.min(45, Math.max(1, Math.ceil((deadline - now()) / 1000)))));
     let poll: { status: number; body: unknown; retryAfterSeconds?: number };
     try {
@@ -627,7 +627,7 @@ export async function pollPrVortexReview(
     if (resting && matches && !stale) return lastEnvelope;
 
     opts.onTick?.("progress");
-  }
+  } while (now() < deadline);
 
   throw new PrReviewPollTimeoutError(
     owner,
@@ -668,12 +668,12 @@ export async function pollReview(
     if (waitMs > 0) await wait(waitMs, opts.signal);
   };
 
-  while (now() < deadline) {
+  do {
     let poll: { status: number; body: unknown; retryAfterSeconds?: number };
     try {
       poll = await apiFetch(cfg, `/api/v1/reviews/${jobId}`, {
         signal: opts.signal,
-        timeoutMs: Math.max(1, Math.min(30_000, deadline - now())),
+        timeoutMs: Math.min(30_000, Math.max(REVIEW_POLL_INTERVAL_MS, deadline - now())),
       });
     } catch (err) {
       const outage = isPollOutageError(err);
@@ -738,7 +738,7 @@ export async function pollReview(
       continue;
     }
     return lastRow;
-  }
+  } while (now() < deadline);
 
   throw new ReviewPollTimeoutError(jobId, lastRow, lastError);
 }

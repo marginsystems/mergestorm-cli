@@ -232,6 +232,7 @@ function quietReason(
     return { reason: "land_gate_pending", nextMover: landGateMover(result.landGatePending.reason) };
   }
   const live = entries.find((entry) => LIVE_QUEUE_STATES.includes(entry.state));
+  if (live?.pause) return { reason: "queue_paused", nextMover: live.pause.resumesAt ? "queue" : "person" };
   if (live) return { reason: `queue_${live.state}`, nextMover: "queue" };
   if (result.agents?.busy.cyclone) return { reason: "cyclone_patching", nextMover: "cyclone" };
   if (result.agents?.busy.vortex) return { reason: "vortex_reviewing", nextMover: "vortex" };

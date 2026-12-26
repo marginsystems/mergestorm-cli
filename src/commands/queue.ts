@@ -1,6 +1,6 @@
-import { listMergeQueueEntries, type MergeQueueEntryDto } from "../api.js";
+import { listMergeQueueEntries, readMergeQueue, type MergeQueueEntryDto } from "../api.js";
 import { loadConfig } from "../config.js";
-import { cancelMergeQueueEntry, enqueueStack, moveStackToQueueFront } from "../merge-queue-api.js";
+import { cancelMergeQueueEntry, enqueueStack, moveStackToQueueFront, pauseOverQueuedStack } from "../merge-queue-api.js";
 import { ownPrInWaitReason } from "../queue-wait-reason.js";
 import { CommandError } from "../errors.js";
 import { queueEntryNote } from "../stack-queue-wait.js";
@@ -8,8 +8,9 @@ import { mergeQueueBounceLabel } from "../stack-dto.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
 import { present } from "../ui/present.js";
-import { visibleWidth } from "../ui/width.js";
+import { visibleWidth, wrapWords } from "../ui/width.js";
 import { canBrowse } from "./browse.js";
+import { cmdQueuePause, cmdQueueResume, pausedQueueLines, queuePauseLines } from "./queue-pause.js";
 
 /** Injectable seams for unit tests. Production callers omit deps. */
 export type QueueCmdDeps = {
@@ -42,11 +43,15 @@ export const QUEUE_USAGE = `usage:
   mergestorm queue add <stack-id> [--json]
   mergestorm queue front <entry-id|stack-id> [--json]
   mergestorm queue rm <entry-id|stack-id> [--json]
+  mergestorm queue pause <owner/repo> [--reason <text>] [--for <90m|2h|1d>] [--json]
+  mergestorm queue resume <owner/repo> [--json]
 
-  queue lists live and recent bounced merge-queue entries. front moves a queued stack ahead of
+  queue lists live and recent bounced merge-queue entries, and the paused queues. front moves a queued stack ahead of
   every other queued stack of its repository: nothing that is being tested stops, and it is
   tested next, by itself. rm prefers an entry id; a live stack id is resolved to its queue
-  entry before cancellation.`;
+  entry before cancellation. pause holds the whole queue of a repository, for everyone who
+  lands there: no test and no landing starts, and pull requests can still join. --for ends the
+  pause by itself after 1 minute to 30 days; without it, it lasts until someone runs resume.`;
 
 function positionalArgs(args: string[]): string[] {
   const unknown = args.filter(
@@ -102,10 +107,10 @@ export function buildQueueListLines(
     const alone = entry.alone?.text ?? (entry.state === "queued" && entry.movedToFront ? "Moved to the front" : null);
     const reason = entry.bounceDetail
       ? mergeQueueBounceLabel(entry)
-      : queueEntryNote(entry, nowMs) ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
+      : (entry.pause ? "paused" : queueEntryNote(entry, nowMs)) ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
     const prNumber = entry.bounceDetail?.prNumber != null && entry.bounceDetail.prNumber > 0
       ? entry.bounceDetail.prNumber
-      : ownPrInWaitReason(entry.waitReason);
+      : entry.pause ? null : ownPrInWaitReason(entry.waitReason);
     const headSha = entry.bounceDetail?.headSha ?? entry.verifyHeadSha;
     const pr = prNumber != null
       ? `  #${prNumber}${headSha ? `@${headSha.slice(0, 7)}` : ""}`
@@ -129,14 +134,7 @@ export function buildQueueListLines(
 
 function stewardessLines(entry: MergeQueueEntryDto): string[] {
   if (!entry.stewardess) return [];
-  const [first, ...words] = `Stewardess: ${entry.stewardess.text}`.split(/\s+/);
-  const lines = [`      ${first}`];
-  for (const word of words) {
-    const longer = `${lines[lines.length - 1]} ${word}`;
-    if (visibleWidth(longer) <= 80) lines[lines.length - 1] = longer;
-    else lines.push(`      ${word}`);
-  }
-  return lines;
+  return wrapWords(`Stewardess: ${entry.stewardess.text}`, 74).map((line) => `      ${line}`);
 }
 
 export function buildQueueListWithAdvice(entries: readonly MergeQueueEntryDto[], fullStackId = false): string[] {
@@ -146,14 +144,14 @@ export function buildQueueListWithAdvice(entries: readonly MergeQueueEntryDto[],
 
 async function listQueue(asJson: boolean, deps: QueueCmdDeps = {}): Promise<void> {
   const cfg = await loadConfig();
-  const entries = await listMergeQueueEntries(cfg);
+  const { entries, pauses } = await readMergeQueue(cfg);
   if (asJson) {
-    console.log(JSON.stringify({ entries }, null, 2));
+    console.log(JSON.stringify({ entries, pauses }, null, 2));
     return;
   }
   const browse = deps.canBrowse ?? canBrowse;
   const browseable = browse();
-  const lines = buildQueueListWithAdvice(entries, !browseable);
+  const lines = [...queuePauseLines(pauses), ...buildQueueListWithAdvice(entries, !browseable)];
   if (browseable) {
     const runBrowser = deps.runLineTabsBrowser ?? runLineTabsBrowser;
     await runBrowser({
@@ -184,11 +182,13 @@ async function addQueue(args: string[], asJson: boolean): Promise<void> {
   }
   const entry = (body as { entry?: Partial<MergeQueueEntryDto> } | null)?.entry;
   const duplicate = (body as { duplicate?: unknown } | null)?.duplicate === true;
+  const pause = pauseOverQueuedStack(body);
   await present("Merge queue", [
     ansi.brightGreen(
       `  ${duplicate ? "Already queued" : "Queued"} ${id}` +
         (entry?.position ? ` at position ${entry.position}` : ""),
     ),
+    ...(pause ? pausedQueueLines(pause) : []),
   ]);
 }
 
@@ -244,6 +244,11 @@ export async function cmdQueue(
   args: string[],
   deps: QueueCmdDeps = {},
 ): Promise<void> {
+  const named = args.findIndex((arg) => arg !== "--json");
+  const pausing = args[named]?.toLowerCase();
+  const rest = args.filter((_, index) => index !== named);
+  if (pausing === "pause") return cmdQueuePause(rest);
+  if (pausing === "resume") return cmdQueueResume(rest);
   const asJson = args.includes("--json");
   const positional = positionalArgs(args);
   const sub = positional[0]?.toLowerCase();

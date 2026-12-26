@@ -323,6 +323,12 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.94": [
     "Box fetch keeps local secrets",
   ],
+  "0.3.95": [
+    "queue pause holds a repo's queue",
+  ],
+  "0.3.96": [
+    "MCP opens private remote browsers",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

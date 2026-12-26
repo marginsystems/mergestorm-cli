@@ -1,6 +1,7 @@
 import { apiFetch, serverMessage, surgeRefusal } from "./api.js";
 import { loadConfig, type Config } from "./config.js";
 import { CommandError, REVIEW_EXIT, rateLimitedMessage } from "./errors.js";
+import type { MergeQueuePauseDto, MergeQueueRepoPauseDto } from "./stack-dto.js";
 
 const GITHUB_UNREADABLE_MESSAGE = "GitHub could not be read just now; try again.";
 
@@ -8,12 +9,12 @@ async function queueMutation(
   route: string,
   failLabel: string,
   cfg?: Config,
-  opts: { githubUnreadableRefusal?: boolean } = {},
+  opts: { githubUnreadableRefusal?: boolean; json?: Record<string, unknown>; badRequestSentence?: boolean } = {},
 ): Promise<unknown> {
   const resolved = cfg ?? (await loadConfig());
   const { status, body, retryAfterSeconds } = await apiFetch(resolved, route, {
     method: "POST",
-    json: {},
+    json: opts.json ?? {},
   });
   if (status === 429) {
     throw new CommandError(
@@ -88,6 +89,9 @@ async function queueMutation(
   if (status < 200 || status >= 300) {
     const surge = surgeRefusal(body);
     if (surge) throw surge;
+    const refused = opts.badRequestSentence && status === 400 ? (body as { error?: unknown; message?: unknown } | null) : null;
+    const sentence = serverMessage(refused?.message) ?? serverMessage(refused?.error);
+    if (sentence) throw new CommandError(`${failLabel}: ${sentence}`);
     throw new CommandError(`${failLabel} (HTTP ${status}): ${JSON.stringify(body)}`);
   }
   return body;
@@ -103,6 +107,12 @@ export async function enqueueStack(
     cfg,
     { githubUnreadableRefusal: true },
   );
+}
+
+export function pauseOverQueuedStack(answer: unknown): MergeQueueRepoPauseDto | null {
+  const { entry, pause } = (answer ?? {}) as { entry?: Partial<MergeQueueRepository>; pause?: Partial<MergeQueuePauseDto> | null };
+  if (typeof pause?.pausedAt !== "string" || !entry?.owner || !entry.repo) return null;
+  return { ...(pause as MergeQueuePauseDto), owner: entry.owner, repo: entry.repo };
 }
 
 export async function moveStackToQueueFront(stackId: string, cfg?: Config): Promise<unknown> {
@@ -122,4 +132,31 @@ export async function cancelMergeQueueEntry(
     "Failed to remove merge queue entry",
     cfg,
   );
+}
+
+export type MergeQueueRepository = { owner: string; repo: string };
+
+export async function pauseMergeQueue(
+  { owner, repo, reason, minutes }: MergeQueueRepository & { reason?: string; minutes?: number },
+  cfg?: Config,
+): Promise<MergeQueuePauseDto> {
+  const failLabel = "Failed to pause the merge queue";
+  const body = await queueMutation("/api/v1/stacks/queue/pause", failLabel, cfg, {
+    json: { owner, repo, ...(reason === undefined ? {} : { reason }), ...(minutes === undefined ? {} : { minutes }) },
+    badRequestSentence: true,
+  });
+  const pause = (body as { pause?: Partial<MergeQueuePauseDto> } | null)?.pause;
+  if (typeof pause?.pausedAt !== "string") throw new CommandError(`${failLabel} (HTTP 200): ${JSON.stringify(body)}`);
+  return pause as MergeQueuePauseDto;
+}
+
+export async function resumeMergeQueue({ owner, repo }: MergeQueueRepository, cfg?: Config): Promise<boolean> {
+  const failLabel = "Failed to resume the merge queue";
+  const body = await queueMutation("/api/v1/stacks/queue/resume", failLabel, cfg, {
+    json: { owner, repo },
+    badRequestSentence: true,
+  });
+  const resumed = (body as { resumed?: unknown } | null)?.resumed;
+  if (typeof resumed !== "boolean") throw new CommandError(`${failLabel} (HTTP 200): ${JSON.stringify(body)}`);
+  return resumed;
 }

@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import type { Config } from "./config.js";
 import { CommandError } from "./errors.js";
-import { cancelMergeQueueEntry, enqueueStack, moveStackToQueueFront } from "./merge-queue-api.js";
+import {
+  cancelMergeQueueEntry,
+  enqueueStack,
+  moveStackToQueueFront,
+  pauseMergeQueue,
+  resumeMergeQueue,
+} from "./merge-queue-api.js";
 
 const cfg: Config = {
   apiKey: "msk_live_test_revoked_key",
@@ -18,7 +24,7 @@ afterEach(() => {
 function mockFetch(status: number, body: unknown): string[] {
   const requests: string[] = [];
   globalThis.fetch = async (input, init) => {
-    requests.push(`${init?.method} ${String(input)}`);
+    requests.push(`${init?.method} ${String(input)}`, ...(init?.body === "{}" ? [] : [String(init?.body)]));
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   };
   return requests;
@@ -124,4 +130,45 @@ test("moveStackToQueueFront posts to the stack's route and prints why a pull req
     () => moveStackToQueueFront("stack-1", cfg),
     (err: unknown) => err instanceof CommandError && err.code === "entry_not_found",
   );
+});
+
+const widgets = { owner: "acme", repo: "widgets" };
+
+test("pauseMergeQueue sends only what it was given and returns the pause", async () => {
+  const pause = { pausedAt: "2026-12-26T02:00:00Z", resumesAt: null, reason: null, pausedBy: "ada" };
+  const requests = mockFetch(200, { pause });
+  assert.deepEqual(await pauseMergeQueue(widgets, cfg), pause);
+  await pauseMergeQueue({ ...widgets, reason: "release day", minutes: 90 }, cfg);
+  const route = "POST https://api.example.test/api/v1/stacks/queue/pause";
+  assert.deepEqual(requests, [
+    route,
+    '{"owner":"acme","repo":"widgets"}',
+    route,
+    '{"owner":"acme","repo":"widgets","reason":"release day","minutes":90}',
+  ]);
+});
+
+test("resumeMergeQueue returns whether the queue was paused", async () => {
+  for (const resumed of [true, false]) {
+    const requests = mockFetch(200, { resumed });
+    assert.equal(await resumeMergeQueue(widgets, cfg), resumed);
+    assert.deepEqual(requests, ["POST https://api.example.test/api/v1/stacks/queue/resume", '{"owner":"acme","repo":"widgets"}']);
+  }
+});
+
+test("a pause or a resume that is refused says why in the server's words", async () => {
+  const app = "Install the Mergestorm Surge GitHub App.";
+  const refusals = [
+    [400, { error: "reason must be at most 200 characters long" }, /: reason must be at most 200 characters long$/],
+    [400, { error: "cyclone_not_installed", reason: "surge_not_installed", message: app }, /^Install the Mergestorm Surge GitHub App\.$/],
+    [403, { error: "forbidden", message: "You need write access to acme/widgets." }, /^You need write access to acme\/widgets\.$/],
+    [404, { error: "not_found" }, /^Merge queue API is not available on this server yet\./],
+    [200, {}, /\(HTTP 200\): \{\}$/],
+  ] as const;
+  for (const [status, body, words] of refusals) {
+    for (const ask of [pauseMergeQueue, resumeMergeQueue]) {
+      mockFetch(status, body);
+      await assert.rejects(() => ask(widgets, cfg), (err: unknown) => err instanceof CommandError && words.test(err.message));
+    }
+  }
 });

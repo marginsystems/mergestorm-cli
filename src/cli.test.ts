@@ -49,6 +49,8 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     assert.match(r.stdout, /--swarm on\|off/);
     assert.doesNotMatch(r.stdout, /--router|--specialists/);
     assert.match(r.stdout, /mergestorm queue add/);
+    assert.match(r.stdout, /mergestorm queue pause <owner\/repo>/);
+    assert.match(r.stdout, /mergestorm queue resume <owner\/repo>/);
     assert.match(r.stdout, /stack wait <stack-id>/);
     assert.match(r.stdout, /1 MB \/ 1_000_000/);
     assert.match(r.stdout, /HTTP 413/);
@@ -93,6 +95,8 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     assert.match(r.stdout, /queue add <stack-id>/);
     assert.match(r.stdout, /queue front <entry-id\|stack-id>/);
     assert.match(r.stdout, /queue rm <entry-id\|stack-id>/);
+    assert.match(r.stdout, /queue pause <owner\/repo> \[--reason <text>\] \[--for <90m\|2h\|1d>\]/);
+    assert.match(r.stdout, /queue resume <owner\/repo>/);
     assert.doesNotMatch(r.stdout, /unknown queue subcommand/);
   });
 
@@ -100,6 +104,12 @@ describe("CLI help exits", { skip: !nodeBin }, () => {
     const r = runCli(["queue", "help"]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /live and recent bounced merge-queue entries/);
+  });
+
+  it("a wrong mergestorm queue pause exits 2 before it needs an account", () => {
+    const r = runCli(["queue", "pause", "acme/widgets", "--for", "soon"]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /--for takes a whole number with m, h or d/);
   });
 
   it("mergestorm skill --help exits 0", () => {

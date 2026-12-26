@@ -23,6 +23,7 @@ export const BEARER_SETTINGS = [
   { key: "merge_queue_lands_alone_paths", flag: "--merge-queue-lands-alone", label: "Merge queue lands-alone paths", kind: "paths", defaults: ["**/migrations/**", "db/migrate/**", ".github/workflows/**"] },
   { key: "merge_queue_overdrive", flag: "--merge-queue-overdrive", label: "Merge queue overdrive (up to 20 per batch)" },
   { key: "merge_queue_stewardess", flag: "--merge-queue-stewardess", label: "Merge queue stewardess (uses credits)" },
+  { key: "merge_queue_merge_commits", flag: "--merge-queue-merge-commits", label: "Merge queue lands merge commits (off: squash)" },
   { key: "ignored_bot_logins", flag: "--ignore-bot", label: "Ignored bot logins", kind: "logins" },
   { key: "cyclone_patch_bot_logins", flag: "--cyclone-patch-bot", label: "Bots Cyclone patches", kind: "logins" },
   { key: "vortex_bot_skip_check", flag: "--vortex-skip-check", label: "Vortex bot skip check", kind: "enum", values: ["none", "neutral"] },
