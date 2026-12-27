@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { FileHandle } from "node:fs/promises";
 import { posix } from "node:path";
 import { Writable } from "node:stream";
 import { apiFetch } from "../api.js";
@@ -6,6 +7,7 @@ import { BOX_SIZES } from "../commands/run.js";
 import type { Config } from "../config.js";
 import { plainServerText } from "../errors.js";
 import { BoxApiError, createBoxApi, type BoxApi, type SetupChoice } from "./box-api.js";
+import { acquirePreview, stagePreview } from "./browser-pool.js";
 import { exitCodeOf, followRun } from "./follow-run.js";
 import { getBox } from "./get-box.js";
 import { systemClock, withRetry } from "./retry.js";
@@ -47,6 +49,7 @@ export type BrowserOptions = {
 
 export type BrowserConnection = {
   boxId: string;
+  shared?: boolean;
   snapshot: string;
   frame: BrowserFrame;
   capture: (actions: BrowserAction[], operationId: string, signal?: AbortSignal) => Promise<BrowserFrame>;
@@ -58,8 +61,8 @@ export type BrowserClient = {
 };
 
 export class BrowserCleanupError extends BoxApiError {
-  constructor(message: string, readonly boxId: string, readonly retry: () => Promise<void>) {
-    super(`${message}. Cleanup unconfirmed. Retry browser_close or use box_stop with box_id ${boxId}.`, {
+  constructor(message: string, readonly boxId: string, readonly retry: () => Promise<void>, readonly shared = false) {
+    super(`${message}. Cleanup unconfirmed. Retry browser_close${shared ? "" : ` or use box_stop with box_id ${boxId}`}.`, {
       status: 0, code: "browser_cleanup_unconfirmed",
     });
   }
@@ -84,9 +87,9 @@ async function prepare(api: BoxApi, boxId: string, signal: AbortSignal, cwd: str
   if (code !== 0) throw new Error(`Remote browser preparation exited with ${code}. ${plainServerText(tail)}`);
 }
 
-async function frameFrom(cfg: Config, boxId: string, route: "open" | "capture", json: object, signal?: AbortSignal): Promise<BrowserFrame> {
+async function frameFrom(cfg: Config, boxId: string, route: `${"" | "shared/"}${"open" | "capture"}`, json: object, signal?: AbortSignal): Promise<BrowserFrame> {
   const response = await apiFetch(cfg, `/api/v1/boxes/${encodeURIComponent(boxId)}/http/browser/${route}`, {
-    method: "POST", json, signal, timeoutMs: route === "open" ? 125_000 : 45_000,
+    method: "POST", json, signal, timeoutMs: route.endsWith("open") ? 125_000 : 45_000,
   });
   const body = response.body as { error?: string; message?: string; frame?: BrowserFrame } | null;
   if (response.status !== 200) {
@@ -101,12 +104,15 @@ async function frameFrom(cfg: Config, boxId: string, route: "open" | "capture", 
   return frame;
 }
 
-async function release(api: BoxApi, id: string): Promise<void> {
+async function release(api: BoxApi, id: string, session?: string): Promise<void> {
   const signal = AbortSignal.timeout(15_000);
   try {
-    await withRetry(() => api.stop(id, signal), { signal, clock: systemClock, giveUpMs: 10_000 });
+    await withRetry(async () => {
+      if (session) await api.closePreview(id, session, signal);
+      else await api.stop(id, signal);
+    }, { signal, clock: systemClock, giveUpMs: 10_000 });
   } catch (error) {
-    if (!(error instanceof BoxApiError && (error.status === 410 || error.status === 404))) throw error;
+    if (!(error instanceof BoxApiError && (error.status === 410 || error.status === 404 && (!session || error.code === "box_not_found")))) throw error;
   }
 }
 
@@ -115,54 +121,89 @@ export function createBrowserClient(cfg: Config): BrowserClient {
   return {
     async open(input, signal, say) {
       const { machine, slots } = BOX_SIZES[input.size ?? "large"];
+      if (machine === "nvidia" && input.folder === undefined && (input.command || typeof input.setup === "string")) {
+        throw new Error("NVIDIA build commands and setup scripts require a static folder. Omit them to open a URL.");
+      }
       const { root, prefix } = await findWorktree(input.cwd, signal);
       const session = randomBytes(32).toString("hex");
-      const key = await boxKey(root, machine);
-      const workspace = {
-        workspace_key: createHash("sha256").update(`${key}\nbrowser\n${randomUUID()}`).digest("hex"),
-        label: `browser · ${await workspaceLabel(root)}`.slice(0, 200),
-        size: slots,
-        machine,
-      };
+      const shared = machine === "nvidia";
       say("Taking a worktree snapshot");
       const source = await takeSnapshot(root, signal);
       const clock = systemClock;
-      let assigned: string | undefined;
-      try {
-        say("Requesting a private browser machine");
-        const box = await getBox({ api, clock, signal, workspace, waitSeconds: 1800, say, onBox: (box) => { assigned = box.id; } });
+      let dedicated: string | undefined;
+      let pooled: string | undefined;
+      let archive: FileHandle | undefined;
+      const folder = input.folder === undefined ? undefined : posix.join(prefix, input.folder);
+      const linux = async () => {
+        say(shared ? "Requesting a private Linux preview builder" : "Requesting a private browser machine");
+        const key = await boxKey(root, "linux");
+        const workspace = {
+          workspace_key: createHash("sha256").update(`${key}\nbrowser\n${randomUUID()}`).digest("hex"),
+          label: `browser · ${await workspaceLabel(root)}`.slice(0, 200),
+          size: slots, machine: "linux" as const,
+        };
+        const box = await getBox({ api, clock, signal, workspace, waitSeconds: 1800, say, onBox: (box) => { dedicated = box.id; } });
         const boxId = box.id;
-        say("Sending the snapshot to the browser machine");
+        say("Sending the snapshot to Linux");
         await syncSource({ api, boxId, source, clock, signal, say });
         if (input.command || typeof input.setup === "string") {
           say("Preparing the preview on the machine");
           await prepare(api, boxId, signal, prefix, input.command ?? "true", input.setup ?? null);
         }
-        if (machine === "linux") {
+        return boxId;
+      };
+      try {
+        let boxId: string;
+        if (shared) {
+          if (folder !== undefined) {
+            const builder = await linux();
+            say("Collecting the static preview");
+            archive = await stagePreview(api, builder, folder, signal);
+            await release(api, builder);
+            dedicated = undefined;
+          }
+          say("Reserving an isolated NVIDIA browser");
+          boxId = await acquirePreview(api, session, signal, say, id => { pooled = id; });
+          signal.throwIfAborted();
+          if (archive) {
+            say("Sending the static preview to the browser");
+            const upload = AbortSignal.any([signal, AbortSignal.timeout(270_000)]);
+            const body = archive.createReadStream({ start: 0, autoClose: false, signal: upload });
+            try {
+              await api.importPreview(boxId, session, body, upload);
+            } finally {
+              body.destroy();
+            }
+          }
+        } else {
+          boxId = await linux();
           say("Installing Chromium on the Linux machine");
           await prepare(api, boxId, signal, "", INSTALL, false);
         }
         say("Opening the muted browser");
-        const frame = await frameFrom(cfg, boxId, "open", {
+        const frame = await frameFrom(cfg, boxId, shared ? "shared/open" : "open", {
           session, width: input.width ?? 1280, height: input.height ?? 720,
-          folder: input.folder === undefined ? undefined : posix.join(prefix, input.folder),
+          folder: shared && archive ? "." : folder,
           url: input.url,
         }, signal);
         signal.throwIfAborted();
-        if (machine === "nvidia" && !/\bnvidia\b/i.test(frame.renderer ?? "")) throw new Error("Chrome did not confirm NVIDIA rendering");
+        if (shared && !/\bnvidia\b/i.test(frame.renderer ?? "")) throw new Error("Chrome did not confirm NVIDIA rendering");
         return {
-          boxId, snapshot: source.commit, frame,
-          capture: (actions, operationId, signal) => frameFrom(cfg, boxId, "capture", { session, actions, operation_id: operationId }, signal),
-          close: () => release(api, boxId),
+          boxId, shared, snapshot: source.commit, frame,
+          capture: (actions, operationId, signal) => frameFrom(cfg, boxId, shared ? "shared/capture" : "capture", { session, actions, operation_id: operationId }, signal),
+          close: () => release(api, boxId, shared ? session : undefined),
         };
       } catch (error) {
-        if (assigned) {
-          const boxId = assigned;
-          await release(api, boxId).catch(() => {
-            throw new BrowserCleanupError(error instanceof Error ? error.message : "Browser failed to start", boxId, () => release(api, boxId));
+        const boxId = pooled ?? dedicated;
+        if (boxId) {
+          const retry = () => release(api, boxId, pooled ? session : undefined);
+          await retry().catch(() => {
+            throw new BrowserCleanupError(error instanceof Error ? error.message : "Browser failed to start", boxId, retry, !!pooled);
           });
         }
         throw error;
+      } finally {
+        await archive?.close().catch(() => {});
       }
     },
   };

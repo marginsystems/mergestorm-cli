@@ -599,7 +599,7 @@ export const BOUNCE_KIND_LABELS: Readonly<Record<MergeQueueBounceKind, string>> 
   vortex_review: "Vortex review",
 };
 
-export type AutoLandWaitEscalation = "now" | "ci_pending" | "vortex" | "attempts" | "ci_unreadable" | "aged";
+export type AutoLandWaitEscalation = "now" | "ci_pending" | "ci_cancelled" | "vortex" | "attempts" | "ci_unreadable" | "aged";
 
 export type AutoLandWaitRow = { words: string; mover: StackVerdictMover; escalation: AutoLandWaitEscalation };
 
@@ -617,6 +617,8 @@ export const AUTO_LAND_WAITS = {
   land_pr_closed: { words: "the land PR was closed without merging, and Auto land waits for someone to open it again or for a push to the stack branch", mover: "person", escalation: "aged" },
   bot_pr_untested: { words: "no check has passed on this head, and Vortex does not review this bot's pull requests", mover: "ci", escalation: "aged" },
   bot_pr_push_unreviewed: { words: "someone other than the bot pushed to this PR's branch, and Vortex has not reviewed it", mover: "person", escalation: "aged" },
+  github_approval_missing: { words: "GitHub requires an approving review before this PR can merge into its base", mover: "person", escalation: "aged" },
+  github_changes_requested: { words: "a reviewer asked for changes on GitHub, and the PR's base requires an approving review", mover: "person", escalation: "aged" },
   land_pr_unavailable: { words: "the land PR cannot be opened or found", mover: "person", escalation: "aged" },
   github_unreadable: { words: "Mergestorm cannot read this PR from GitHub", mover: "github", escalation: "aged" },
   land_gate_failed: { words: "the check before landing keeps failing with an error", mover: "auto_land", escalation: "aged" },
@@ -647,6 +649,7 @@ export const AUTO_LAND_WAITS = {
   seam_failed: { words: "the integration review of this layer on the stack branch failed", mover: "person", escalation: "aged" },
   ci_failure: { words: "a check on this head failed", mover: "person", escalation: "now" },
   ci_pending: { words: "a check on this head has not finished", mover: "ci", escalation: "ci_pending" },
+  ci_cancelled: { words: "a check on this head was cancelled and has not run again", mover: "person", escalation: "ci_cancelled" },
   vortex_not_green: { words: "this head has no approving Vortex review", mover: "vortex", escalation: "vortex" },
   promote_merge_failed: { words: "merging this layer into the stack branch failed", mover: "auto_land", escalation: "attempts" },
   check_runs_unreadable: { words: "Mergestorm cannot read the check runs on this head", mover: "github", escalation: "ci_unreadable" },

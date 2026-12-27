@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { gzipSync } from "node:zlib";
 import { BrowserCleanupError, createBrowserClient } from "./browser.js";
 import { encodeFrame, STATUS_FRAME } from "./frames.js";
 
@@ -26,22 +27,39 @@ async function fixture(t: TestContext) {
   git("add", ".");
   git("commit", "-qm", "first");
   const requests: { box: string; route: string; input: Record<string, unknown> }[] = [];
-  const state = { renderer: "Mesa", deny: false, code: 0, failStop: false };
+  const state = {
+    renderer: "Mesa", deny: false, code: 0, failStop: false, failClose: false, failImport: false,
+    archive: gzipSync("static build output"),
+  };
   let next = 0;
   const server = createServer(async (req, res) => {
-    const [, box = "", route = ""] = /^\/api\/v1\/boxes(?:\/([^/]+)\/(?:http\/)?([^?]*))?/.exec(req.url!)!;
+    const [, box = "", path = ""] = /^\/api\/v1\/boxes(?:\/([^/]+)\/(?:http\/)?([^?]*))?/.exec(req.url!)!;
+    const route = !box && req.method === "GET" ? "list" : path;
     const body: Buffer[] = [];
     for await (const chunk of req) body.push(chunk);
-    const input = body.length && route !== "sync" ? JSON.parse(Buffer.concat(body).toString()) : {};
+    const input = route === "browser/shared/import" ? { upload: Buffer.concat(body) }
+      : route === "browser/export" ? { folder: new URL(req.url!, "http://localhost").searchParams.get("folder") }
+      : body.length && route !== "sync" ? JSON.parse(Buffer.concat(body).toString()) : {};
     requests.push({ box, route, input });
     const send = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
-    if (!box && state.deny) return send({ error: "gpu_daily_limit", message: "GPU allowance exhausted" }, 403);
+    if (route === "list") return send({ boxes: [] });
+    if (!box && state.deny && input.machine === "nvidia") return send({ error: "gpu_daily_limit", message: "GPU allowance exhausted" }, 403);
     if (!box) return send({ box: { ...input, state: "running", id: String(++next) } });
     if (route === "stop" && state.failStop) return send({ error: "stop_failed" }, 403);
     if (route === "state") return send({ snapshots: [], runs: [] });
     if (route === "runs") return send({ run: { id: input.operation_id, state: "running" } });
     if (route.startsWith("runs/")) return res.end(encodeFrame(STATUS_FRAME, Buffer.from(JSON.stringify({ state: "exited", exit_code: state.code, next: 0 }))));
-    if (route.startsWith("browser/")) return send({ frame: { image: "YWJj", mimeType: "image/jpeg", renderer: state.renderer } });
+    if (route === "browser/export" && req.method === "GET") return res.end(state.archive);
+    if (route === "browser/shared/reserve" && req.method === "POST") return send({ reserved: true });
+    if (route === "browser/shared/import" && req.method === "POST") {
+      if (state.failImport) return send({ error: "invalid_archive" }, 422);
+      return send({ imported: true });
+    }
+    if (route === "browser/shared/close" && req.method === "POST") {
+      if (state.failClose) return send({ error: "close_failed" }, 403);
+      return send({ closed: true });
+    }
+    if (route.endsWith("/open") || route.endsWith("/capture")) return send({ frame: { image: "YWJj", mimeType: "image/jpeg", renderer: state.renderer } });
     return send({ box: { id: box, state: "ended" } });
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -80,15 +98,103 @@ test("GPU eligibility and renderer failures never fall back to another machine",
   const open = () => client.open({ cwd, url: "https://example.org", size: "nvidia" }, new AbortController().signal, () => {});
   state.deny = true;
   await assert.rejects(open(), { code: "gpu_daily_limit" });
-  assert.equal(requests.length, 1);
+  assert.deepEqual(requests.map(r => r.route), ["list", ""]);
   state.deny = false;
   await assert.rejects(open(), /NVIDIA/);
-  assert.equal(requests.at(-1)?.route, "stop");
+  assert.equal(requests.at(-1)?.route, "browser/shared/close");
+  assert.deepEqual(requests.at(-1)?.input, requests.find(r => r.route === "browser/shared/reserve")?.input);
+  assert.ok(requests.filter(r => r.route === "").every(r => r.input.machine === "nvidia"));
+  assert.ok(!requests.some(r => r.route === "stop"));
+});
+
+test("a GPU URL sends no worktree or commands and uses one reservation for every browser request", async t => {
+  const { cwd, client, requests, state } = await fixture(t);
   state.renderer = "ANGLE (NVIDIA)";
-  const connection = await open();
+  const url = "https://game.example/";
+  const connection = await client.open({ cwd, url, size: "nvidia" }, new AbortController().signal, () => {});
+  assert.equal(connection.shared, true);
+  await connection.capture([{ type: "press", key: "w" }], "input-0001");
   await connection.close();
-  assert.ok(requests.filter(r => !r.box).every(r => r.input.machine === "nvidia"));
-  assert.equal(requests.filter(r => r.route === "runs").length, 0);
+  assert.deepEqual(requests.map(r => r.route), [
+    "list", "", "browser/shared/reserve", "browser/shared/open", "browser/shared/capture", "browser/shared/close",
+  ]);
+  assert.equal(requests[1].input.machine, "nvidia");
+  const { session } = requests[2].input;
+  assert.match(String(session), /^[0-9a-f]{64}$/);
+  assert.equal(requests[3].input.url, url);
+  assert.equal(requests[4].input.operation_id, "input-0001");
+  for (const request of requests.slice(2)) {
+    assert.equal(request.input.session, session);
+    assert.equal(request.box, connection.boxId);
+  }
+});
+
+test("a GPU folder builds on Linux and transfers the static archive after releasing the builder", async t => {
+  const { cwd, client, requests, state } = await fixture(t);
+  state.renderer = "ANGLE (NVIDIA)";
+  const connection = await client.open({
+    cwd, folder: "dist/build #1", size: "nvidia", command: "npm run build", setup: false,
+  }, new AbortController().signal, () => {});
+  await connection.close();
+  assert.deepEqual(requests.filter(r => r.route === "").map(r => r.input.machine), ["linux", "nvidia"]);
+  const [builder] = requests.filter(r => r.route === "sync");
+  assert.notEqual(builder.box, connection.boxId);
+  const preparation = requests.filter(r => r.route === "runs");
+  assert.deepEqual(preparation.map(r => [r.box, r.input.cwd, r.input.command, r.input.setup]), [
+    [builder.box, "game", "npm run build", false],
+  ]);
+  const exported = requests.findIndex(r => r.route === "browser/export");
+  assert.ok(exported > 0);
+  assert.equal(requests[exported].input.folder, "game/dist/build #1");
+  assert.equal(requests[exported].box, builder.box);
+  assert.deepEqual(requests.slice(exported + 1).map(r => r.route), [
+    "stop", "list", "", "browser/shared/reserve", "browser/shared/import", "browser/shared/open", "browser/shared/close",
+  ]);
+  assert.deepEqual(requests.filter(r => r.route === "stop").map(r => r.box), [builder.box]);
+  const [reserve, upload, opened, closed] = requests.filter(r => r.box === connection.boxId);
+  const session = String(reserve.input.session);
+  assert.match(session, /^[0-9a-f]{64}$/);
+  assert.deepEqual(upload.input.upload, Buffer.concat([Buffer.from(session), state.archive]));
+  assert.equal(opened.input.session, session);
+  assert.equal(opened.input.folder, ".");
+  assert.deepEqual(closed.input, { session });
+});
+
+for (const preparation of [{ command: "build" }, { setup: "install" }]) {
+  test(`GPU URL with ${Object.keys(preparation)[0]} fails before requesting any machine`, async t => {
+    const { cwd, client, requests } = await fixture(t);
+    const options = { cwd, url: "https://game.example/", size: "nvidia" as const, ...preparation };
+    await assert.rejects(client.open(options, new AbortController().signal, () => {}), /require a static folder/);
+    assert.deepEqual(requests, []);
+  });
+}
+
+test("an empty export releases Linux without requesting a GPU host", async t => {
+  const { cwd, client, requests, state } = await fixture(t);
+  state.archive = Buffer.alloc(0);
+  await assert.rejects(client.open({ cwd, folder: "dist", size: "nvidia" }, new AbortController().signal, () => {}), /empty/);
+  assert.deepEqual(requests.filter(r => r.route === "").map(r => r.input.machine), ["linux"]);
+  assert.equal(requests.at(-1)?.route, "stop");
+});
+
+test("a failed preview import retries cleanup by reservation without stopping the shared host", async t => {
+  const { cwd, client, requests, state } = await fixture(t);
+  state.failImport = true;
+  state.failClose = true;
+  const failed = await client.open({ cwd, folder: "dist", size: "nvidia" }, new AbortController().signal, () => {})
+    .catch((error: unknown) => error);
+  assert.ok(failed instanceof BrowserCleanupError);
+  assert.equal(failed.shared, true);
+  assert.match(failed.message, /invalid_archive.*browser_close/);
+  assert.doesNotMatch(failed.message, /box_stop/);
+  state.failClose = false;
+  await failed.retry();
+  const gpu = requests.filter(r => r.box === failed.boxId);
+  assert.deepEqual(gpu.map(r => r.route), [
+    "browser/shared/reserve", "browser/shared/import", "browser/shared/close", "browser/shared/close",
+  ]);
+  assert.deepEqual(gpu[2].input, gpu[0].input);
+  assert.deepEqual(gpu[3].input, gpu[0].input);
 });
 
 test("a failed build releases its dedicated box before browser startup", async t => {

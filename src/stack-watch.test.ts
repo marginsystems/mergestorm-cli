@@ -1184,7 +1184,7 @@ test("a verdict at the current head that is not bound to the base is a pending i
   assert.deepEqual(stackBlockers(above).issues, []);
 });
 
-for (const reason of ["ci_pending", "some_new_gate_running"]) {
+for (const reason of ["ci_pending", "ci_cancelled", "some_new_gate_running"]) {
   test(`land gate ${reason} is a wait, not attention`, async () => {
     const land = layer({ branch: "mg-land-79", parentBranch: "main", prNumber: 2874, position: 1 });
     const h = harness(unitStack([land], { state: "landing", landPrNumber: 2874,
@@ -1239,6 +1239,7 @@ test("a failed land gate is still attention", async () => {
   assert.equal(result.landGatePending, null);
   assert.equal(landGateIsPending("landing blocked: ci_failure on land PR #1"), false);
   assert.equal(landGateIsPending("ci_pending: settling idle project checks on abc1234"), true);
+  assert.equal(landGateIsPending("landing blocked: ci_cancelled on land PR #1: unit"), true);
 });
 
 test("a stack whose land PR is gone is attention with a land_pr_unavailable repair, not a wait forever", async () => {

@@ -154,9 +154,10 @@ const STACK_USAGE = `usage:
     An ATTENTION line for failed CI ends with restart="mg stack watch <id> --ci-failure-seen <token>": after you re-run the
     failed job, restart with that command so the same failure is not reported again until this head's CI stops failing
     (a new attempt's failure is then reported at once), another check fails, or 45 minutes pass.
-    An ATTENTION line for the "CI pending for 45m" reminder ends with restart="mg stack watch <id> --ci-pending-seen <iso>":
-    restart with that command to leave a healthy pending check running; the reminder comes back after another 45 minutes
-    of the same wait, and a new head or a new pending period gets its own reminder.
+    An ATTENTION line for the "CI pending for 45m" or "CI cancelled for 10m" reminder ends with
+    restart="mg stack watch <id> --ci-pending-seen <iso>": restart with that command to leave a healthy pending check running,
+    or once you have started the cancelled checks again; the reminder comes back after another 45 minutes of the same wait,
+    and a new head or a new pending period gets its own reminder.
     An ATTENTION line for "Merge queue stuck" ends with restart="mg stack watch <id> --queue-stalled-seen <iso>":
     once you have told the human, restart with that command so the same stall is reported again only after another
     45 minutes; a new stall (the queue moved and stuck again) is reported at once.

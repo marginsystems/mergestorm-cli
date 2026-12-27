@@ -2,6 +2,7 @@ import {
   armedAutoLandWaitOnLayer,
   ciFailureSeenAfterRead,
   encodeCiFailureSeen,
+  landGateToken,
   stackBlockerClockEdges,
   stackBlockers,
   type StackBlockersResult,
@@ -207,7 +208,8 @@ export function stackReadView<C extends StackVerdictCursor>(
 }
 
 function landGateMover(reason: string): StackVerdictMover {
-  const token = reason.trim().replace(/^landing blocked:\s*/i, "").match(/^[a-z_]+/i)?.[0]?.toLowerCase() ?? "";
+  const token = landGateToken(reason);
+  if (token === "ci_cancelled") return "person";
   if (/vortex|review|seam/.test(token)) return "vortex";
   if (/cyclone|patch/.test(token)) return "cyclone";
   if (/mergeab/.test(token)) return "github";

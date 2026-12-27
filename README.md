@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.97`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.98`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.97                                             │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.98                                             │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.97: run waits for room in a full queue             │
+│       ▀       New in v0.3.98: MCP browsers share NVIDIA machines             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -321,7 +321,7 @@ mergestorm box stop                                  # end this worktree's machi
 
 `mergestorm skill install mergestorm-run --claude` (or `--cursor`, `--agents`) copies a skill into the repository that makes a coding agent send its tests, builds and typechecks to a machine by itself.
 
-For interactive previews, the [Mergestorm stdio MCP server](https://github.com/marginsystems/mergestorm-mcp) provides `browser_open`, `browser_act`, `browser_snapshot` and `browser_close`. Each open gets a separate box and a muted browser. Use `browser_close` to release that box. Stopping the regular boxes by worktree leaves browser sessions alone.
+For interactive previews, the [Mergestorm stdio MCP server](https://github.com/marginsystems/mergestorm-mcp) provides `browser_open`, `browser_act`, `browser_snapshot` and `browser_close`. Each browser has its own profile and starts muted. Linux gets a dedicated box by default. Set `size: "nvidia"` for visual checks in Chrome on a GPU shared with other browsers on your account. Builds run on Linux. For frame timings, batch measurements on an exclusive GPU with `mergestorm run --size nvidia`. Close your preview with `browser_close`. Stopping the regular boxes by worktree leaves browser sessions alone.
 
 `mergestorm run` never runs the command on your computer. When there is no machine, it says that the command did not run and exits 75, and you decide what to do.
 

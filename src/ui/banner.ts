@@ -332,6 +332,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.97": [
     "run waits for room in a full queue",
   ],
+  "0.3.98": [
+    "MCP browsers share NVIDIA machines",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

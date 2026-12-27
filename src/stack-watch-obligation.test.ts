@@ -89,6 +89,11 @@ test("#8171: the CI pending reminder carries its shown time into the restart com
   assert.ok(reminder.message.includes(`If the pending check is healthy and you leave it running, start \`${restart}\``));
   const other = stackWatchObligation({ stackId, terminal: null, cursor, attention: { prNumber: 7, blocker: "Conflict" } });
   assert.ok(!other.message.includes("If the pending check is healthy"));
+  assert.ok(!reminder.message.includes("started the cancelled checks again"));
+  const cancelled = stackWatchObligation({ stackId, terminal: null, cursor,
+    attention: { prNumber: 7, blocker: "CI cancelled for 10m — unit did not run again, so Auto land will not queue this head" } });
+  assert.ok(cancelled.message.includes(`Once you have started the cancelled checks again, start \`${restart}\``));
+  assert.ok(!cancelled.message.includes("If the pending check is healthy"));
 });
 
 test("#8884: a reported queue stall carries its shown time into the restart command and the next stack_wait args", () => {

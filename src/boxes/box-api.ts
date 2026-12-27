@@ -115,6 +115,7 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   const silenceLimitMs = options.silenceLimitMs ?? SILENCE_LIMIT_MS;
   const unpackLimitMs = options.unpackLimitMs ?? UNPACK_LIMIT_MS;
   const boxRoute = (id: string) => `${ROUTE}/${encodeURIComponent(id)}`;
+  const sharedRoute = (id: string) => `${boxRoute(id)}/http/browser/shared`;
   const runRoute = (id: string, run: string) => `${boxRoute(id)}/http/runs/${encodeURIComponent(run)}`;
 
   async function call<T>(method: "GET" | "POST", route: string, signal?: AbortSignal, json?: unknown, waitSeconds = 0): Promise<T> {
@@ -148,9 +149,9 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
     }
   }
 
-  async function* chunks(route: string, signal: AbortSignal | undefined): AsyncGenerator<Uint8Array> {
+  async function* chunks(route: string, signal: AbortSignal | undefined, firstByteMs = silenceLimitMs): AsyncGenerator<Uint8Array> {
     const guard = silenceGuard(signal, silenceLimitMs);
-    guard.listen();
+    guard.listen(firstByteMs);
     try {
       const response = await open(route, {}, guard.signal);
       if (!response.body) return;
@@ -177,6 +178,29 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   }
 
   return {
+    preview(id: string, folder: string, signal: AbortSignal) {
+      return chunks(`${boxRoute(id)}/http/browser/export?${new URLSearchParams({ folder })}`, signal, unpackLimitMs);
+    },
+    async reservePreview(id: string, session: string, signal: AbortSignal): Promise<void> {
+      const reply = await call<{ reserved: boolean }>("POST", `${sharedRoute(id)}/reserve`, signal, { session });
+      if (reply?.reserved !== true) throw new Error("The machine did not confirm a browser reservation");
+    },
+    async importPreview(id: string, session: string, archive: AsyncIterable<Uint8Array>, signal: AbortSignal): Promise<void> {
+      async function* upload() {
+        yield Buffer.from(session);
+        yield* archive;
+      }
+      const response = await open(`${sharedRoute(id)}/import`, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" },
+        body: ReadableStream.from(upload()) as unknown as BodyInit, duplex: "half",
+      }, signal);
+      const reply = await rejectOnAbort(signal, response.json()) as { imported?: boolean };
+      if (reply?.imported !== true) throw new Error("The machine did not confirm the preview import");
+    },
+    async closePreview(id: string, session: string, signal: AbortSignal): Promise<void> {
+      const reply = await call<{ closed: boolean }>("POST", `${sharedRoute(id)}/close`, signal, { session });
+      if (reply?.closed !== true) throw new Error("The machine did not confirm browser cleanup");
+    },
     async request(input: BoxRequest, signal?: AbortSignal): Promise<Box> {
       return (await call<{ box: Box }>("POST", ROUTE, signal, input)).box;
     },

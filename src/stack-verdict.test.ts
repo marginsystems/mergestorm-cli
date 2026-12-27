@@ -100,9 +100,13 @@ const CASES: Case[] = [
   { name: "a bounce the caller already saw", stack: stack(), entries: [ciBounce], cursor: { bounceId: "bounce", afterFinishedAt: ciBounce.finishedAt } },
   { name: "Auto land waiting on pending CI", stack: armed("ci_pending", 10, [layer(pendingCi)]) },
   { name: "Auto land waiting on pending CI for an hour", stack: armed("ci_pending", 60, [layer(pendingCi)]) },
+  { name: "Auto land waiting on a cancelled check", stack: armed("ci_cancelled", 4, [layer(pendingCi)], "unit") },
+  { name: "Auto land waiting on a cancelled check for ten minutes", stack: armed("ci_cancelled", 10, [layer(pendingCi)], "unit") },
   { name: "Auto land waiting on Vortex", stack: armed("vortex_not_green", 5) },
   { name: "Auto land holding a head Vortex just approved", stack: armed("vortex_not_green", 500, [layer(approved)]) },
   { name: "Auto land waiting on a closed layer", stack: armed("layer_closed", 20) },
+  { name: "Auto land waiting for an approval on GitHub", stack: armed("github_approval_missing", 20) },
+  { name: "Auto land waiting for a reviewer who asked for changes on GitHub", stack: armed("github_changes_requested", 50) },
   { name: "Auto land reading a failed check", stack: armed("ci_failure", 1) },
   { name: "Auto land unable to read checks", stack: armed("check_runs_unreadable", 3) },
   { name: "Auto land settling", stack: stack([layer()], { autoEnqueueWhenReady: true,
@@ -330,9 +334,13 @@ test("every verdict names a state, a reason and who moves next", () => {
     "a bounce the caller already saw": ["waiting", "auto_land_off", "person"],
     "Auto land waiting on pending CI": ["waiting", "ci_pending", "ci"],
     "Auto land waiting on pending CI for an hour": ["attention", "auto_land_ci_pending", "person"],
+    "Auto land waiting on a cancelled check": ["waiting", "ci_cancelled", "person"],
+    "Auto land waiting on a cancelled check for ten minutes": ["attention", "auto_land_ci_pending", "person"],
     "Auto land waiting on Vortex": ["waiting", "vortex_not_green", "vortex"],
     "Auto land holding a head Vortex just approved": ["waiting", "vortex_not_green", "vortex"],
     "Auto land waiting on a closed layer": ["waiting", "layer_closed", "person"],
+    "Auto land waiting for an approval on GitHub": ["waiting", "github_approval_missing", "person"],
+    "Auto land waiting for a reviewer who asked for changes on GitHub": ["attention", "auto_land_waited", "person"],
     "Auto land reading a failed check": ["attention", "ci_failed", "person"],
     "Auto land unable to read checks": ["waiting", "check_runs_unreadable", "github"],
     "Auto land settling": ["waiting", "settle_ready", "auto_land"],
@@ -378,6 +386,7 @@ test("escalatesAt is the first moment the unchanged facts turn into attention", 
     assert.ok(scanned - edge >= 0 && scanned - edge <= 1_000, `${item.name}: scan ${new Date(scanned).toISOString()} vs ${verdict.escalatesAt}`);
   }
   assert.equal(verdictOf("Auto land waiting on pending CI").escalatesAt, new Date(NOW + 35 * MINUTE).toISOString());
+  assert.equal(verdictOf("Auto land waiting on a cancelled check").escalatesAt, new Date(NOW + 6 * MINUTE).toISOString());
   assert.equal(verdictOf("Auto land holding a head Vortex just approved").escalatesAt, new Date(NOW + 29 * MINUTE).toISOString());
   assert.equal(verdictOf("Auto land unable to read checks").escalatesAt, new Date(NOW + 7 * MINUTE).toISOString());
   assert.equal(verdictOf("Auto land waiting on a closed layer").escalatesAt, new Date(NOW + 25 * MINUTE).toISOString());
@@ -409,6 +418,7 @@ test("seen stamps in the next cursor come from the clock the verdict was decided
   const red = verdictOf("red CI");
   assert.equal(decodeCiFailureSeen(red.cursor.ciFailureSeen)?.seenAt, new Date(NOW).toISOString());
   assert.equal(verdictOf("Auto land waiting on pending CI for an hour").cursor.ciPendingSeenAt, new Date(NOW).toISOString());
+  assert.equal(verdictOf("Auto land waiting on a cancelled check for ten minutes").cursor.ciPendingSeenAt, new Date(NOW).toISOString());
   assert.equal(verdictOf("an entry stuck for an hour").cursor.queueStalledSeenAt, new Date(NOW).toISOString());
   assert.deepEqual(verdictOf("a merge bounce at the head").cursor, { bounceId: "bounce", afterFinishedAt: ciBounce.finishedAt });
   assert.deepEqual(verdictOf("a clean unarmed stack").cursor, {});
@@ -418,6 +428,26 @@ test("a verdict reads only its own stack's queue entries", () => {
   const other = entry({ stackId: "other" });
   assert.equal(stackVerdict(stack(), [other], {}, NOW).state, "waiting");
   assert.equal(stackVerdict(stack(), [other, entry()], {}, NOW).state, "progressing");
+});
+
+test("a land gate that only waits names who moves next", () => {
+  const land = layer({ branch: "mg-stack-79", prNumber: 90 });
+  const gated = (gate: string) => stackVerdict(stack([layer({ state: "merged" })], {
+    autoEnqueueWhenReady: true,
+    unit: { id: "unit", uNumber: 79, state: "growing", branch: "mg-stack-79", landTarget: "main", members: [],
+      landPrNumber: 90, landPr: land, landingBlockReason: `landing blocked: ${gate}` },
+  }), [], {}, NOW);
+  for (const [gate, mover] of [
+    ["ci_pending on land PR #90", "ci"],
+    ["ci_cancelled on land PR #90: unit, lint", "person"],
+    ["vortex_pending on land PR #90", "vortex"],
+    ["cyclone_running on land PR #90", "cyclone"],
+    ["mergeability_pending on land PR #90", "github"],
+    ["some_new_gate_running on land PR #90", "auto_land"],
+  ]) {
+    const verdict = gated(gate!);
+    assert.deepEqual([verdict.state, verdict.reason, verdict.nextMover], ["progressing", "land_gate_pending", mover], gate);
+  }
 });
 
 test("every Auto land wait reason with words has a next mover", () => {

@@ -91,9 +91,13 @@ type NamedBlocker = { blocker: string; reason: StackBlockerReason };
 
 const LAND_PR_CLOSED_REASON = /\bland_pr_closed\b/;
 
+export function landGateToken(reason: string | null | undefined): string {
+  return reason?.trim().replace(/^landing blocked:\s*/i, "").match(/^[a-z_]+/i)?.[0]?.toLowerCase() ?? "";
+}
+
 export function landGateIsPending(reason: string | null | undefined): boolean {
-  const token = reason?.trim().replace(/^landing blocked:\s*/i, "").match(/^[a-z_]+/i)?.[0] ?? "";
-  return /_(?:pending|running)$/i.test(token);
+  const token = landGateToken(reason);
+  return token === "ci_cancelled" || /_(?:pending|running)$/.test(token);
 }
 
 export function layerAgentsBusy(layer: StackLayerDto): StackAgentsBusy {
@@ -727,10 +731,12 @@ function switchedOffByAnotherActor(stack: StackDto): AutoLandOffReason | undefin
 }
 
 const AUTO_LAND_CI_PENDING_ATTENTION_MS = 45 * 60_000;
+const AUTO_LAND_CI_CANCELLED_ATTENTION_MS = 10 * 60_000;
 const AUTO_LAND_VORTEX_WAIT_ATTENTION_MS = 30 * 60_000;
 const AUTO_LAND_PROMOTE_FAILED_ATTEMPTS = 3;
 const AUTO_LAND_CI_FAILED_BLOCKER = "CI failed — Auto land reads a failing check on GitHub at this head";
 const AUTO_LAND_CI_PENDING_PREFIX = "CI pending for ";
+const AUTO_LAND_CI_CANCELLED_PREFIX = "CI cancelled for ";
 const AUTO_LAND_VORTEX_WAIT_PREFIX = "No green Vortex review for ";
 const AUTO_LAND_VORTEX_APPROVED_HELD_PREFIX = "Auto land has held an approved head for ";
 export const AUTO_LAND_VORTEX_THROTTLED_BLOCKER =
@@ -838,6 +844,10 @@ const WAIT_NAMED_AT_ONCE: Readonly<Record<AutoLandWaitReasonOf<"now">, WaitNamed
   }),
 };
 
+function ciCancelledSteps(layer: StackLayerDto, wait: NonNullable<StackDto["autoLandWait"]>): string {
+  return `CI on ${layer.branch} at ${layer.headSha ?? "its head"} was cancelled and has not run again${wait.detail?.trim() ? ` (${wait.detail.trim()})` : ""}, and Auto land will not queue an unfinished head. Nothing starts a cancelled check again by itself, and nothing on ${layer.branch} needs a change for it. Find its run (gh run list --branch ${layer.branch}) and start it again: gh run rerun <run-id> --failed starts the cancelled jobs, gh run rerun <run-id> the whole run. GitHub allows that for 30 days after the run first started; after that, push a new commit. If it is cancelled again or no runner takes the job, tell the human. Do not retarget the PR base.`;
+}
+
 function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
   seen: CiFailureSeen | null = null, ciPendingSeenAt: string | null = null): NamedBlocker | null {
   const wait = autoLandWaitOn(stack, layer);
@@ -852,6 +862,13 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
       return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
         ? {
           blocker: `${AUTO_LAND_CI_PENDING_PREFIX}${minutes}m — a check on this head has not finished, so Auto land will not queue it`,
+          reason: "auto_land_ci_pending",
+        }
+        : null;
+    case "ci_cancelled":
+      return waited >= AUTO_LAND_CI_CANCELLED_ATTENTION_MS && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
+        ? {
+          blocker: `${AUTO_LAND_CI_CANCELLED_PREFIX}${minutes}m — ${wait.detail?.trim() || "a cancelled check"} did not run again, so Auto land will not queue this head`,
           reason: "auto_land_ci_pending",
         }
         : null;
@@ -1126,7 +1143,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       since: wait.since,
-      steps: `A check on ${layer.branch} at ${layer.headSha ?? "its head"} has been pending since ${wait.since}, and Auto land will not queue an unfinished head. List the head's checks (gh api repos/${stack.owner}/${stack.repo}/commits/${layer.headSha ?? "<sha>"}/check-runs, and gh run list --branch ${layer.branch}) and find the one that never finished. Re-run it (gh run rerun <run-id>) if it is stuck or was never picked up. If it is a required check that no workflow reports, or it fails again, tell the human. Push a fix only when the check is red for a reason in the code. Do not retarget the PR base.`,
+      steps: wait.reason === "ci_cancelled" ? ciCancelledSteps(layer, wait) : `A check on ${layer.branch} at ${layer.headSha ?? "its head"} has been pending since ${wait.since}, and Auto land will not queue an unfinished head. List the head's checks (gh api repos/${stack.owner}/${stack.repo}/commits/${layer.headSha ?? "<sha>"}/check-runs, and gh run list --branch ${layer.branch}) and find the one that never finished. Re-run it (gh run rerun <run-id>) if it is stuck or was never picked up. If it is a required check that no workflow reports, or it fails again, tell the human. Push a fix only when the check is red for a reason in the code. Do not retarget the PR base.`,
     };
   }
   if (wait && reason === "auto_land_vortex_wait" && vortexApprovedAtHeadMs(layer) != null) {
@@ -1495,6 +1512,7 @@ export type StackBlockersResult = ReturnType<typeof stackBlockers>;
 const ATTENTION_AGES_MS: readonly number[] = [...new Set([
   AUTO_RESOLVE_ENQUEUE_GRACE_MS,
   AUTO_LAND_CI_UNREADABLE_ATTENTION_MS,
+  AUTO_LAND_CI_CANCELLED_ATTENTION_MS,
   MERGE_QUEUE_CI_OBSERVATION_FRESH_MS,
   STACK_AGENT_QUEUED_STALE_MS,
   MERGE_QUEUE_JOB_NOT_TAKEN_MS,
@@ -1607,7 +1625,7 @@ export function stackBlockersSummary(attention: Pick<StackBlocker, "prNumber" | 
   const listed = actAfter && attention ? issues.filter((issue) => issue.prNumber !== attention.prNumber || issue.blocker !== attention.blocker) : issues;
   const labels = listed.slice(0, 3).map(issue => `#${issue.prNumber} ${issue.blocker}`).join("; ");
   const gate = landGatePending && !attention
-    ? ` · land gate: #${landGatePending.prNumber} ${landGatePending.reason} (nothing to fix; wait)`
+    ? ` · land gate: #${landGatePending.prNumber} ${landGatePending.reason} (${landGateToken(landGatePending.reason) === "ci_cancelled" ? "start the cancelled checks again on GitHub" : "nothing to fix; wait"})`
     : "";
   const queue = queueWait && !attention ? ` · queue: #${queueWait.prNumber} ${queueWait.text}` : "";
   return blocked + working + gate + queue + (listed.length ? ` · issues: ${labels}${listed.length > 3 ? `; +${listed.length - 3} more` : ""}` : "");

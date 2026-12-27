@@ -697,6 +697,12 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
     autoEnqueueWhenReady: true,
     autoLandWait: { reason: "ci_pending", prNumber: 2874, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: null },
   };
+  const landCiCancelled: StackDto = {
+    ...unitStack([merged], { state: "growing", landPrNumber: 2874, landPr: land2874,
+      landingBlockReason: "landing blocked: ci_cancelled on land PR #2874: unit" }),
+    autoEnqueueWhenReady: true,
+    autoLandWait: { reason: "ci_cancelled", prNumber: 2874, headSha: HEAD, since: new Date(0).toISOString(), attempts: null, detail: "unit" },
+  };
   const landVortexWait: StackDto = {
     ...unitStack([layer({ branch: "mg-land-79", parentBranch: "main", prNumber: 2874, position: 1 })], { state: "growing", landPrNumber: 2874 }),
     autoEnqueueWhenReady: true,
@@ -729,6 +735,8 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
     ["land_pr_head_unexplained", "GitHub's activity list for the stack trunk does not show the push that made the land PR head"],
     ["bot_pr_untested", "no check has passed on this head, and Vortex does not review this bot's pull requests"],
     ["bot_pr_push_unreviewed", "someone other than the bot pushed to this PR's branch, and Vortex has not reviewed it"],
+    ["github_approval_missing", "GitHub requires an approving review before this PR can merge into its base"],
+    ["github_changes_requested", "a reviewer asked for changes on GitHub, and the PR's base requires an approving review"],
     ["some_new_token", "some new token"],
     ["cyclone_failed", "cyclone failed"],
   ] as const;
@@ -761,6 +769,35 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
       attention: { prNumber: 42, headSha: HEAD, bounceKind: null,
         blocker: "CI pending for 50m — a check on this head has not finished, so Auto land will not queue it" },
       repair: "ci_pending", steps: [/gh run rerun/] },
+    { label: "ci_cancelled at 9m", stack: waiting("ci_cancelled", { detail: "unit" }), now: 10 * MINUTE - 1, blocker: null,
+      check: (result) => assert.deepEqual(result.issues, []) },
+    { label: "ci_cancelled at 10m", stack: waiting("ci_cancelled", { detail: "unit, e2e, lint and 2 more" }), now: 10 * MINUTE,
+      attention: { prNumber: 42, headSha: HEAD, bounceKind: null,
+        blocker: "CI cancelled for 10m — unit, e2e, lint and 2 more did not run again, so Auto land will not queue this head" },
+      repair: "ci_pending",
+      steps: [
+        new RegExp(`^CI on feature at ${HEAD} was cancelled and has not run again \\(unit, e2e, lint and 2 more\\), and Auto land will not queue an unfinished head\\.`),
+        /nothing on feature needs a change for it/,
+        /gh run list --branch feature\) and start it again: gh run rerun <run-id> --failed starts the cancelled jobs, gh run rerun <run-id> the whole run/,
+        /GitHub allows that for 30 days after the run first started; after that, push a new commit/,
+        /If it is cancelled again or no runner takes the job, tell the human/,
+      ] },
+    { label: "ci_cancelled without names", stack: waiting("ci_cancelled"), now: 10 * MINUTE,
+      blocker: "CI cancelled for 10m — a cancelled check did not run again, so Auto land will not queue this head",
+      repair: "ci_pending", steps: [/was cancelled and has not run again, and Auto land/] },
+    { label: "the summary of a land PR whose CI runs", stack: landCiPending, now: 9 * MINUTE, blocker: null,
+      check: (result) => assert.match(stackBlockersSummary(result.attention, result.issues, result.busy, result.landGatePending),
+        /^ · land gate: #2874 landing blocked: ci_pending on land PR #2874 \(nothing to fix; wait\)$/) },
+    { label: "land PR ci_cancelled at 9m", stack: landCiCancelled, now: 9 * MINUTE, blocker: null,
+      check: (result) => {
+        const reason = "landing blocked: ci_cancelled on land PR #2874: unit";
+        assert.deepEqual(result.landGatePending, { prNumber: 2874, headSha: HEAD, reason });
+        assert.equal(stackBlockersSummary(result.attention, result.issues, result.busy, result.landGatePending),
+          ` · land gate: #2874 ${reason} (start the cancelled checks again on GitHub)`);
+      } },
+    { label: "land PR ci_cancelled at 10m", stack: landCiCancelled, now: 10 * MINUTE, prNumber: 2874,
+      blocker: "CI cancelled for 10m — unit did not run again, so Auto land will not queue this head",
+      repair: "ci_pending", steps: [/^CI on mg-stack-79 at /, /gh run list --branch mg-stack-79/] },
     { label: "land PR ci_pending at 10m", stack: landCiPending, now: 10 * MINUTE, blocker: null,
       check: (result) => assert.deepEqual(result.landGatePending,
         { prNumber: 2874, headSha: HEAD, reason: "landing blocked: ci_pending on land PR #2874" }) },
@@ -1866,6 +1903,25 @@ test("#8171: a pending wait that began after the reminder was shown gets its own
   assert.match(later.attention?.blocker ?? "", /^CI pending for 45m/);
 });
 
+test("#12171: a restart carrying the time the cancelled checks were named stays quiet about them for 45 minutes", () => {
+  const cancelled = (since = PENDING_SINCE) => waiting("ci_cancelled", { since, detail: "unit" });
+  const first = stackBlockers(cancelled(), [], {}, minutesAfterPending(10));
+  assert.match(first.attention?.blocker ?? "", /^CI cancelled for 10m — unit /);
+  assert.equal(first.ciPendingReminder, true);
+  const shown = { ciPendingSeenAt: new Date(minutesAfterPending(10)).toISOString() };
+  const quiet = stackBlockers(cancelled(), [], shown, minutesAfterPending(11));
+  assert.deepEqual([quiet.attention, quiet.ciPendingReminder], [null, false]);
+  assert.equal(stackBlockers(cancelled(), [], shown, minutesAfterPending(54)).attention, null);
+  assert.match(stackBlockers(cancelled(), [], shown, minutesAfterPending(55)).attention?.blocker ?? "", /^CI cancelled for 55m/);
+
+  const runsAgain = waiting("ci_pending", { since: new Date(minutesAfterPending(12)).toISOString() });
+  assert.equal(stackBlockers(runsAgain, [], shown, minutesAfterPending(56)).attention, null);
+  assert.match(stackBlockers(runsAgain, [], shown, minutesAfterPending(57)).attention?.blocker ?? "", /^CI pending for 45m/);
+  const cancelledAgain = cancelled(new Date(minutesAfterPending(20)).toISOString());
+  assert.equal(stackBlockers(cancelledAgain, [], shown, minutesAfterPending(29)).attention, null);
+  assert.match(stackBlockers(cancelledAgain, [], shown, minutesAfterPending(30)).attention?.blocker ?? "", /^CI cancelled for 10m/);
+});
+
 test("#8171: the shown time hides only the CI pending reminder", () => {
   const shown = new Date(minutesAfterPending(45)).toISOString();
   const red = stackBlockers(stack([layer({ ciStatus: "failure", checks: { total: 1, success: 0, pending: 0, failure: 1, failingName: "lint" } })]),
@@ -1914,6 +1970,9 @@ test("every declared Auto land wait reason turns into attention when its escalat
         break;
       case "ci_pending":
         assert.deepEqual([at(reason, 44), at(reason, 46)], [null, "auto_land_ci_pending"], reason);
+        break;
+      case "ci_cancelled":
+        assert.deepEqual([at(reason, 9), at(reason, 10)], [null, "auto_land_ci_pending"], reason);
         break;
       case "vortex": {
         const unreviewed = [layer({ reviewStatus: "none", vortexStatus: null })];
