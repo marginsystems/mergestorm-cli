@@ -767,7 +767,7 @@ test("landed queue reads preserve caller cancellation", async () => {
   await assert.rejects(request, { name: "AbortError" });
 });
 
-test("dismissThreadsLine reports resolved, failed and missing review threads, and says why a refused or no_write_app one stays open and how to fix it", () => {
+test("dismissThreadsLine reports thread outcomes and explains how to resolve open threads without another app", () => {
   assert.equal(dismissThreadsLine({ threads: [] }), null);
   assert.equal(dismissThreadsLine({}), null);
   assert.equal(
@@ -788,9 +788,7 @@ test("dismissThreadsLine reports resolved, failed and missing review threads, an
         { finding_id: "6", state: "refused" },
       ],
     }),
-    "GitHub threads: 0 of 2 resolved. GitHub would not let Mergestorm close 5, 6: closing a conversation needs an app with write access to the repository's code, and Vortex only reads code. " +
-      "If Mergestorm Surge or Cyclone is installed on this repository, check that it has write access to the repository's contents; if neither is, install Mergestorm Surge (https://github.com/apps/mergestorm-surge/installations/new). " +
-      "Until then, resolve 5, 6 on GitHub. The dismissal is recorded.",
+    'GitHub threads: 0 of 2 resolved. Vortex recorded the dismissal. On GitHub, choose "Resolve conversation" for 5, 6.',
   );
   assert.equal(
     dismissThreadsLine({
@@ -802,19 +800,11 @@ test("dismissThreadsLine reports resolved, failed and missing review threads, an
       replied_threads: ["5"],
     }),
     "Vortex replied in the thread of 5 with the dismissal reason. GitHub threads: 0 of 3 resolved. " +
-      "GitHub would not let Mergestorm close 5, 6: closing a conversation needs an app with write access to the repository's code, no such Mergestorm app is installed on this repository, and Vortex only reads code. " +
-      "Install Mergestorm Surge on this repository (https://github.com/apps/mergestorm-surge/installations/new) and Mergestorm closes them from then on. " +
-      "Vortex's reply in the thread of 5 already says this and gives the link. " +
-      "GitHub would not let Mergestorm close 9: closing a conversation needs an app with write access to the repository's code, and Vortex only reads code. " +
-      "If Mergestorm Surge or Cyclone is installed on this repository, check that it has write access to the repository's contents; if neither is, install Mergestorm Surge (https://github.com/apps/mergestorm-surge/installations/new). " +
-      "Until then, resolve 5, 6, 9 on GitHub. The dismissal is recorded.",
+      'Vortex recorded the dismissal. On GitHub, choose "Resolve conversation" for 5, 6, 9.',
   );
   assert.equal(
     dismissThreadsLine({ threads: [{ finding_id: "6", state: "no_write_app" }] }),
-    "GitHub threads: 0 of 1 resolved. " +
-      "GitHub would not let Mergestorm close 6: closing a conversation needs an app with write access to the repository's code, no such Mergestorm app is installed on this repository, and Vortex only reads code. " +
-      "Install Mergestorm Surge on this repository (https://github.com/apps/mergestorm-surge/installations/new) and Mergestorm closes them from then on. " +
-      "Until then, resolve 6 on GitHub. The dismissal is recorded.",
+    'GitHub threads: 0 of 1 resolved. Vortex recorded the dismissal. On GitHub, choose "Resolve conversation" for 6.',
   );
 });
 

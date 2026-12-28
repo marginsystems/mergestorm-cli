@@ -344,6 +344,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.101": [
     "Mergestorm Cloud builds and browsers",
   ],
+  "0.3.102": [
+    "dismiss shows how to close threads",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],
