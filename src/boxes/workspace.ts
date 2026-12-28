@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mergestormHome } from "../config.js";
+import { memoryChatId } from "../memory-api.js";
 import type { BoxMachine } from "./box-api.js";
 import { gitText } from "./git-run.js";
 
@@ -39,12 +40,13 @@ export async function machineId(home = mergestormHome()): Promise<string> {
   }
 }
 
-export async function workspaceKey(root: string, home?: string): Promise<string> {
-  return createHash("sha256").update(`${await machineId(home)}\n${root}`).digest("hex");
+export async function workspaceKey(root: string, home?: string, chatId: string | null = memoryChatId()): Promise<string> {
+  const chat = chatId === null ? "" : `\nbreeze-chat ${chatId}`;
+  return createHash("sha256").update(`${await machineId(home)}\n${root}${chat}`).digest("hex");
 }
 
-export async function boxKey(root: string, machine: BoxMachine, home?: string): Promise<string> {
-  const key = await workspaceKey(root, home);
+export async function boxKey(root: string, machine: BoxMachine, home?: string, chatId?: string | null): Promise<string> {
+  const key = await workspaceKey(root, home, chatId);
   return machine === "linux" ? key : createHash("sha256").update(`${key}\n${machine}`).digest("hex");
 }
 

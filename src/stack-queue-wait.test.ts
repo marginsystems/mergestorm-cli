@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MergeQueueBatchCiCheckDto, MergeQueueEntryDto, StackDto, StackLayerDto } from "./stack-dto.js";
-import { mergeQueueWait, queueEntryNote, queueStalledSeen, queueStalledSteps } from "./stack-queue-wait.js";
+import { mergeQueueWait, queueEntryNote, queueLandingTimeNote, queueStalledSeen, queueStalledSteps } from "./stack-queue-wait.js";
 
 const NOW = Date.parse("2026-12-24T21:30:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -107,4 +107,25 @@ test("after a pause a queued entry counts its wait from the moment the queue wen
   assert.equal(behind(179).stalled, false);
   assert.equal(behind(180).stalled, true);
   assert.equal(behind(180).stallSince, ago(180));
+});
+
+test("every wait that is not paused ends with how long landing usually takes, and is stuck no sooner for it", () => {
+  const landingTime = { medianSeconds: 180, p90Seconds: 720, landings: 20 };
+  const usual = "Half land within 3 min, 9 of 10 within 12 min";
+  const alone = { kind: "no_other_ready", text: "Running alone: no other pull request is ready" };
+  const line = { state: "queued", claimedAt: null, ci: null } as const;
+  for (const [label, entry] of Object.entries({
+    "being tested": running([queued("CI scope", 25)]),
+    "being tested alone": running([], { alone }),
+    "next in line": running([], line),
+    "behind another stack": running([], { ...line, aheadInRepo: ahead("running", 5) }),
+  })) {
+    const plain = mergeQueueWait([entry], NOW)!;
+    assert.deepEqual(mergeQueueWait([{ ...entry, landingTime }], NOW), { ...plain, text: `${plain.text}. ${usual}` }, label);
+    assert.deepEqual(mergeQueueWait([{ ...entry, landingTime: null }], NOW), plain, label);
+  }
+  assert.equal(queueLandingTimeNote(running([], { landingTime })), usual);
+  assert.equal(queueLandingTimeNote(running([], { landingTime, state: "bounced" })), null);
+  assert.equal(queueLandingTimeNote(running([])), null);
+  assert.equal(mergeQueueWait([running([], { pause, landingTime: null })], NOW)!.text, PAUSED);
 });

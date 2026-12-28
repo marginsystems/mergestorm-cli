@@ -58,6 +58,7 @@ export type CommandErrorCode =
   | "forbidden"
   | "conflict_unchanged"
   | "ci_failed"
+  | "ci_needs_approval"
   | "vortex_not_green"
   | "ensure_land_pr_failed"
   | "land_pr_closed"

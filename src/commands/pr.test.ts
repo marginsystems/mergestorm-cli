@@ -176,6 +176,28 @@ describe("pr", { concurrency: false }, () => {
     assert.match(text, /Guard this input\./);
   });
 
+  test("the output names the commit the pull request moved on to after the review", async () => {
+    withApiKey();
+    const moved = { status: 200, body: review("completed", "dd3839c000", { newer_head_sha: "f581f86000" }) };
+    mockPrFetch([moved, moved, { status: 200, body: review("completed", "dd3839c000") }]);
+    const read = async (format: "--pretty" | "--json") => {
+      const captured = await captureOutput(() => cmdPr(["acme/widgets#12", format]));
+      assert.equal(captured.error, null);
+      return captured.stdout.join("\n");
+    };
+    assert.match(await read("--pretty"), /Head:\s+dd3839c000\nNewer head:\s+f581f86000 \(this review does not cover it\)\n/);
+    assert.equal(JSON.parse(await read("--json")).newer_head_sha, "f581f86000");
+    assert.doesNotMatch(await read("--pretty"), /Newer head/);
+  });
+
+  test("pretty output says which setting kept auto-review off", async () => {
+    withApiKey();
+    mockPrFetch([{ status: 200, body: review("skipped", "abc123", { skip_reason: "auto_review_off", auto_review_off_for: "stack" }) }]);
+    const captured = await captureOutput(() => cmdPr(["acme/widgets#12", "--pretty"]));
+    assert.equal(captured.error, null);
+    assert.match(captured.stdout.join("\n"), /Skip reason:\s+auto-review is off for this stack$/m);
+  });
+
   test("wait stops when an in-progress pass completes", async () => {
     withApiKey();
     const mock = mockPrFetch([

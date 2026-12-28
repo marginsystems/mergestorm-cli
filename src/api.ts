@@ -277,6 +277,7 @@ export type PrVortexReview = {
   pass?: number;
   review_count: number;
   skip_reason: string | null;
+  auto_review_off_for?: "stack" | "repository" | "account" | null;
   reviewed_at: string | null;
   finding_count: number;
   findings: PrReviewFindings | null;
@@ -302,6 +303,7 @@ export type PrVortexReview = {
    * attempt is in flight (active lease). The CLI must continue polling.
    */
   newer_pass_pending?: boolean;
+  newer_head_sha?: string;
 };
 
 /**

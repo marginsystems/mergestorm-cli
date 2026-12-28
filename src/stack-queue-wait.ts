@@ -4,6 +4,7 @@ import {
   mergeQueueCiWaitNote,
   type MergeQueueCiWait,
 } from "./merge-queue-ci-wait.js";
+import { mergeQueueLandingTimeNote } from "./merge-queue-landing-time.js";
 import {
   mergeQueuePauseNote,
   mergeQueueWaitNote,
@@ -24,6 +25,10 @@ export const MERGE_QUEUE_CI_OBSERVATION_FRESH_MS = 15 * 60_000;
 export const MERGE_QUEUE_JOB_NOT_TAKEN_MS = 20 * 60_000;
 export const MERGE_QUEUE_STALLED_PREFIX = "Merge queue stuck: ";
 export const LIVE_QUEUE_STATES: readonly string[] = ["queued", "running", "waiting"];
+
+export function staysInQueue(entry: Pick<MergeQueueEntryDto, "state" | "cancelRequestedAt">): boolean {
+  return LIVE_QUEUE_STATES.includes(entry.state) && !entry.cancelRequestedAt;
+}
 
 export type MergeQueueWait = {
   text: string;
@@ -77,6 +82,12 @@ export function queueEntryNote(entry: MergeQueueEntryDto, nowMs: number): string
   return [recorded, mergeQueueCiWaitNote(ciWait)].filter(Boolean).join("; ");
 }
 
+export function queueLandingTimeNote(entry: MergeQueueEntryDto): string | null {
+  return entry.landingTime && LIVE_QUEUE_STATES.includes(entry.state)
+    ? mergeQueueLandingTimeNote(entry.landingTime)
+    : null;
+}
+
 export function queueStalledSeen(wait: MergeQueueWait, seenAt: string | null | undefined, nowMs: number): boolean {
   const seenMs = Date.parse(seenAt ?? "");
   const sinceMs = Date.parse(wait.stallSince ?? wait.since ?? "");
@@ -92,6 +103,8 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
     return { text, stalled: false, since: entry.pause.pausedAt, waitReason: text };
   }
   const alone = entry.alone?.text ? `. ${entry.alone.text}` : "";
+  const landingTime = queueLandingTimeNote(entry);
+  const after = landingTime ? `${alone}. ${landingTime}` : alone;
   const reason = mergeQueueWaitNote(entry);
   if (entry.state === "queued") {
     const queuedMs = waitedMs(entry.enqueuedAt, nowMs);
@@ -110,7 +123,7 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
         ? `; ${afterPause ? "its pause ended" : "the queue last moved"} ${minutesOf(progressMs)}m ago`
         : "";
       return {
-        text: `Queued ${queuedFor}m in the merge queue, ${turn}${moved}${reason ? ` (last note: ${reason})` : ""}${alone}`,
+        text: `Queued ${queuedFor}m in the merge queue, ${turn}${moved}${reason ? ` (last note: ${reason})` : ""}${after}`,
         stalled: idleMs != null && idleMs >= MERGE_QUEUE_STALL_ATTENTION_MS,
         notPickedUp: true,
         since: entry.enqueuedAt, waitReason: reason,
@@ -125,7 +138,7 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
     const stillMs = lastMove ? waitedMs(lastMove, nowMs) : null;
     const stuck = stillMs != null && stillMs >= MERGE_QUEUE_CEILING_MS;
     return {
-      text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}${stuck ? `; the queue has not started, landed or bounced an entry for ${minutesOf(stillMs)}m, past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}${alone}`,
+      text: `Queued ${queuedFor}m behind ${who}, which has been ${ahead.state} in the merge queue for ${aheadFor}${aheadReason ? `: ${aheadReason}` : ""}${stuck ? `; the queue has not started, landed or bounced an entry for ${minutesOf(stillMs)}m, past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}${after}`,
       stalled: stuck,
       behindLive: { stackId: ahead.stackId, state: ahead.state, claimedAt: ahead.claimedAt },
       since: ahead.claimedAt, stallSince: lastMove, waitReason: aheadReason,
@@ -144,7 +157,7 @@ export function mergeQueueWait(queue: readonly MergeQueueEntryDto[], nowMs: numb
   const note = queueEntryNote(entry, nowMs);
   const pastCeiling = heldMs != null && heldMs >= MERGE_QUEUE_CEILING_MS;
   return {
-    text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}${resumed}${note ? `: ${note}` : alone ? "" : ": no reason recorded"}${pastCeiling && awaitsCi ? `; its CI is still in flight past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}${alone}`,
+    text: `Merge queue ${entry.state === "waiting" ? "waiting" : "running"} for ${liveFor}${resumed}${note ? `: ${note}` : alone ? "" : ": no reason recorded"}${pastCeiling && awaitsCi ? `; its CI is still in flight past the ${MERGE_QUEUE_CEILING_MINUTES}m ceiling` : ""}${after}`,
     stalled: jobNotTaken || (heldMs != null && (pastCeiling || (heldMs >= MERGE_QUEUE_STALL_ATTENTION_MS && !awaitsCi))),
     since, waitReason: reason, aloneText: entry.alone?.text ?? null,
     ...(afterPause ? { stallSince: heldSince } : {}),

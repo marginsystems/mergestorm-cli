@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BoxApiError, type Box, type BoxRequest } from "./box-api.js";
+import { BoxApiError, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
 import { acquirePreview } from "./browser-pool.js";
+import type { BrowserQueueStatus, BrowserTurn } from "./browser-queue.js";
 
 function fleet() {
   const hosts = new Map<string, Box>();
   const users = new Map<string, Set<string>>();
   const requests: string[] = [];
   const api = {
+    browserTurn: async (): Promise<BrowserTurn> => {
+      throw new BoxApiError("unknown route", { status: 405, code: "method_not_allowed" });
+    },
+    leaveBrowserQueue: async () => {},
     list: async () => [...hosts.values()],
     request: async (host: BoxRequest) => {
       assert.equal(host.machine, "nvidia");
@@ -32,6 +37,195 @@ function fleet() {
     acquirePreview(api, key, new AbortController().signal, () => {}, () => {}, { now: () => 0, sleep });
   return { api, hosts, users, requests, acquire };
 }
+
+function turn(position: number, revision: string): BrowserTurn {
+  return {
+    queue: {
+      position, waiting: 2, connected_hosts: 1, starting_hosts: 1, capacity: 3, available: 0,
+      max_capacity: 6, reason: position === 1 ? "machine_wait" : "turn",
+    },
+    revision,
+  };
+}
+
+test("a queued client waits for its turn and releases the ticket immediately after reserving", async () => {
+  const { api, requests } = fleet();
+  const events: string[] = [];
+  const updates: Array<BrowserQueueStatus | undefined> = [];
+  let joined = "";
+  const queue: Pick<BoxApi, "browserTurn" | "leaveBrowserQueue"> = {
+    browserTurn: async (ticket, previous) => {
+      if (!previous) {
+        assert.match(ticket, /^[0-9a-f]{64}$/);
+        assert.notEqual(ticket, "a".repeat(64));
+        joined = ticket;
+        events.push("joined");
+        return turn(2, "one");
+      }
+      assert.equal(ticket, joined);
+      assert.equal(previous.revision, "one");
+      assert.equal(requests.length, 0);
+      events.push("woken");
+      return turn(1, "two");
+    },
+    leaveBrowserQueue: async ticket => {
+      assert.equal(ticket, joined);
+      events.push("left");
+    },
+  };
+  const client = {
+    ...api, ...queue,
+    reservePreview: async () => { events.push("reserved"); },
+  };
+  const progress = (_line: string, status?: BrowserQueueStatus) => { updates.push(status); };
+  const id = await acquirePreview(client, "a".repeat(64), new AbortController().signal, progress, () => {});
+  assert.equal(id, "1");
+  assert.deepEqual(events, ["joined", "woken", "reserved", "left"]);
+  assert.deepEqual(updates, [turn(2, "one").queue, turn(1, "two").queue, undefined]);
+  assert.equal(requests.length, 1);
+});
+
+test("a stopping host never delays a handoff on a healthy running host", async () => {
+  const { acquire, hosts, requests } = fleet();
+  for (const key of ["a", "b", "c", "d"]) await acquire(key);
+  const [first, second] = [...hosts.values()];
+  first.end_reason = "idle";
+  requests.length = 0;
+  assert.equal(await acquire("e"), second.id);
+  assert.deepEqual(requests, [second.workspace_key]);
+});
+
+test("the queue head claims a newly freed slot while another host is pending without the polling delay", async () => {
+  const { api, acquire, users, requests } = fleet();
+  await Promise.all(["a", "b", "c"].map(key => acquire(key)));
+  const client = {
+    ...api,
+    browserTurn: async (_ticket: string, previous?: BrowserTurn) => {
+      if (previous) {
+        assert.equal(requests.length, 5);
+        assert.equal(previous.revision, "initial");
+        users.get("1")!.delete("a");
+      }
+      return turn(1, previous ? "free" : "initial");
+    },
+    request: async (host: BoxRequest) => {
+      const box = await api.request(host);
+      if (box.id === "2") box.state = "waiting";
+      return box;
+    },
+    get: async (id: string, wait: number) => {
+      assert.equal(id, "2");
+      assert.equal(wait, 0);
+      return api.get(id);
+    },
+  };
+  const clock = { now: () => 0, sleep: async () => { throw new Error("unexpected sleep"); } };
+  const result = await acquirePreview(client, "d", new AbortController().signal, () => {}, () => {}, clock);
+  assert.equal(result, "1");
+  assert.deepEqual([...users.get("1")!], ["b", "c", "d"]);
+  assert.equal(users.get("2")!.size, 0);
+});
+
+test("cancel during a long poll uses an independent signal to cancel only this ticket", async () => {
+  const { api, requests } = fleet();
+  const controller = new AbortController();
+  let joined = "";
+  let left = "";
+  const client = {
+    ...api,
+    browserTurn: async (ticket: string, previous?: BrowserTurn) => {
+      if (previous) {
+        controller.abort(new Error("cancelled"));
+        controller.signal.throwIfAborted();
+      }
+      joined = ticket;
+      return turn(2, "queued");
+    },
+    leaveBrowserQueue: async (ticket: string, signal: AbortSignal) => {
+      signal.throwIfAborted();
+      left = ticket;
+    },
+  };
+  await assert.rejects(acquirePreview(client, "a", controller.signal, () => {}, () => {}), /cancelled/);
+  assert.ok(joined);
+  assert.equal(left, joined);
+  assert.equal(requests.length, 0);
+});
+
+test("a lost join reuses its ticket, and an expired controller can reassign position before any request", async () => {
+  const { api, requests } = fleet();
+  const tickets: string[] = [];
+  const client = {
+    ...api,
+    browserTurn: async (ticket: string, previous?: BrowserTurn) => {
+      tickets.push(ticket);
+      if (tickets.length === 1) throw new BoxApiError("lost", { status: 0 });
+      if (!previous) return turn(2, "before");
+      if (previous.revision === "before") return turn(2, "after");
+      assert.equal(previous.revision, "after");
+      assert.equal(requests.length, 0);
+      return turn(1, "ready");
+    },
+  };
+  await acquirePreview(client, "a", new AbortController().signal, () => {}, () => {}, { now: () => 0, sleep: async () => {} });
+  assert.equal(tickets.length, 4);
+  assert.equal(new Set(tickets).size, 1);
+  assert.equal(requests.length, 1);
+});
+
+test("a missing route after a lost join cannot bypass the queue or strand its ticket", async () => {
+  const { api, requests } = fleet();
+  let joined = "";
+  let left = "";
+  const client = {
+    ...api,
+    browserTurn: async (ticket: string) => {
+      if (joined) throw new BoxApiError("missing", { status: 404, code: "not_found" });
+      joined = ticket;
+      throw new BoxApiError("lost", { status: 0 });
+    },
+    leaveBrowserQueue: async (ticket: string) => { left = ticket; },
+  };
+  const clock = { now: () => 0, sleep: async () => {} };
+  await assert.rejects(acquirePreview(client, "a", new AbortController().signal, () => {}, () => {}, clock), { code: "not_found" });
+  assert.ok(joined);
+  assert.equal(left, joined);
+  assert.equal(requests.length, 0);
+});
+
+test("a queue error after joining cannot bypass another caller or hide an account refusal", async () => {
+  for (const [status, code] of [[404, "not_found"], [405, "method_not_allowed"], [410, "browser_ticket_closed"], [403, "gpu_daily_limit"]] as const) {
+    const { api, requests } = fleet();
+    let left = false;
+    const client = {
+      ...api,
+      browserTurn: async (_ticket: string, previous?: BrowserTurn) => {
+        if (!previous) return turn(2, "first");
+        throw new BoxApiError(code, { status, code });
+      },
+      leaveBrowserQueue: async () => { left = true; },
+    };
+    await assert.rejects(acquirePreview(client, "a", new AbortController().signal, () => {}, () => {}), { code });
+    assert.equal(left, true);
+    assert.equal(requests.length, 0);
+  }
+});
+
+test("full queue retries stop at the retry deadline and release the ticket", async () => {
+  const { api, requests } = fleet();
+  let elapsed = 0;
+  let left = false;
+  const client = {
+    ...api,
+    browserTurn: async () => { throw new BoxApiError("full", { status: 429, code: "browser_queue_full" }); },
+    leaveBrowserQueue: async () => { left = true; },
+  };
+  const clock = { now: () => elapsed, sleep: async (ms: number) => { elapsed += ms; } };
+  await assert.rejects(acquirePreview(client, "a", new AbortController().signal, () => {}, () => {}, clock), { code: "browser_queue_full" });
+  assert.ok(elapsed > 0 && elapsed <= 30_000);
+  assert.equal(left, true);
+  assert.equal(requests.length, 0);
+});
 
 test("six clients share two hosts and the seventh takes the next free slot", async () => {
   const { acquire, users, requests, hosts } = fleet();

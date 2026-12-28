@@ -3,6 +3,7 @@ import { MERGESTORM_CLIENT_HEADER, apiFetch, parseRetryAfterSeconds, resolveClie
 import { apiBase, resolveApiKey, resolveChatId, type Config } from "../config.js";
 import { invalidKeyError, isCommandErrorCode, plainServerText } from "../errors.js";
 import { rejectOnAbort } from "../limited-fetch.js";
+import { readBrowserQueue, type BrowserQueueStatus, type BrowserTurn } from "./browser-queue.js";
 import { FrameDecoder, STATUS_FRAME, type Frame } from "./frames.js";
 
 export type BoxSlots = 2 | 4;
@@ -39,6 +40,7 @@ export type RunRequest = {
 
 export const LONG_POLL_SECONDS = 25;
 const ROUTE = "/api/v1/boxes";
+const BROWSER_QUEUE = `${ROUTE}/browser-queue`;
 const CALL_TIMEOUT_MS = 30_000;
 const SILENCE_LIMIT_MS = (LONG_POLL_SECONDS + 20) * 1000;
 const UNPACK_LIMIT_MS = 300_000;
@@ -178,6 +180,24 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   }
 
   return {
+    async browserQueue(signal?: AbortSignal): Promise<BrowserQueueStatus> {
+      const reply = await call<{ queue: unknown }>("GET", BROWSER_QUEUE, signal);
+      const queue = readBrowserQueue(reply?.queue);
+      if (queue.position !== null) throw new Error("Unexpected ticket position in browser queue summary");
+      return queue;
+    },
+    async browserTurn(ticket: string, previous: BrowserTurn | undefined, signal: AbortSignal): Promise<BrowserTurn> {
+      const wait = previous ? (previous.queue.position === 1 ? 5 : 12) : 0;
+      const input = previous ? { action: "wait", ticket, revision: previous.revision, wait_s: wait } : { action: "join", ticket };
+      const reply = await call<BrowserTurn>("POST", BROWSER_QUEUE, signal, input, wait);
+      const queue = readBrowserQueue(reply?.queue);
+      if (queue.position === null || typeof reply.revision !== "string" || !reply.revision) throw new Error("Invalid browser queue ticket response");
+      return { queue, revision: reply.revision };
+    },
+    async leaveBrowserQueue(ticket: string, signal: AbortSignal): Promise<void> {
+      const reply = await call<{ left: boolean }>("POST", BROWSER_QUEUE, signal, { action: "leave", ticket });
+      if (reply?.left !== true) throw new Error("The server did not confirm that the request left the browser queue");
+    },
     preview(id: string, folder: string, signal: AbortSignal) {
       return chunks(`${boxRoute(id)}/http/browser/export?${new URLSearchParams({ folder })}`, signal, unpackLimitMs);
     },

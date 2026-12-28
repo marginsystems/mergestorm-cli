@@ -9,6 +9,7 @@ import {
   deriveStackAgentsBusy,
   mergeQueueBounceLabel,
   restackRetryPending,
+  saysWorkflowApproval,
   STACK_AGENT_PATCHING_STALE_MS,
   STACK_AGENT_QUEUED_STALE_MS,
   stalledCycloneRun,
@@ -35,11 +36,14 @@ import {
   MERGE_QUEUE_STALLED_PREFIX,
   mergeQueueWait,
   queueStalledSeen,
-  queueStalledSteps,
+  queueStalledSteps, staysInQueue,
   waitedMs,
   type MergeQueueWait,
 } from "./stack-queue-wait.js";
+import { noRunnerTakesTheJob, runnerWaitOf } from "./merge-queue-ci-wait.js";
+import { repoNotConnectedMessage } from "./repo-not-connected.js";
 import type { StackWatchCursor } from "./stack-watch.js";
+import { workflowApprovalSteps } from "./workflow-approval.js";
 
 export type {
   StackAgentBusy,
@@ -58,6 +62,8 @@ export type StackBlockerReason =
   | "draft_pr"
   | "merge_conflict"
   | "ci_failed"
+  | "ci_billing_blocked"
+  | "ci_needs_approval"
   | "vortex_failed"
   | "vortex_out_of_quota"
   | "vortex_skipped"
@@ -456,7 +462,17 @@ function ignoredBotsLandingSteps(stack: StackDto): string {
   return "";
 }
 
+function vortexNotConnectedSteps(stack: StackDto, layer: StackLayerDto): string | null {
+  if (stack.vortexReviewOff !== "vortex_not_connected") return null;
+  const queueable = stack.queueTakesUnreviewed === true && aloneInItsStack(stack)
+    ? ` The human can also have it land without a review: mg queue add ${stack.id}. That is their decision, so tell them and do not queue it yourself.`
+    : "";
+  return `Vortex does not watch ${stack.owner}/${stack.repo}, so the review of ${layer.branch} at ${layer.headSha ?? "its head"} that Auto land waits for cannot come. Do not patch or push for this, and do not re-run the review. Tell the human: ${repoNotConnectedMessage(stack.owner, stack.repo)} After that, start the review with ${startReviewCommand(stack, layer)}.${queueable}`;
+}
+
 function vortexSkippedSteps(stack: StackDto, layer: StackLayerDto, skipReason: string): string {
+  const notConnected = vortexNotConnectedSteps(stack, layer);
+  if (notConnected) return notConnected;
   const head = layer.headSha ?? "its live head";
   const startOne = `start a review with ${startReviewCommand(stack, layer)} or the MCP tool review_start_pr`;
   if (skipReason === "auto_review_off") {
@@ -546,13 +562,14 @@ export type CiFailureSeen = {
   seenAt: string;
   check: string | null;
   failures: number;
+  billing?: true;
 };
 
 export const CI_FAILURE_SEEN_REMINDER_MS = 45 * 60_000;
 
 export function encodeCiFailureSeen(seen: CiFailureSeen): string {
-  const { headSha, seenAt, check, failures } = seen;
-  return Buffer.from(JSON.stringify({ headSha, seenAt, check, failures }), "utf8").toString("base64url");
+  const { headSha, seenAt, check, failures, billing } = seen;
+  return Buffer.from(JSON.stringify({ headSha, seenAt, check, failures, ...(billing ? { billing } : {}) }), "utf8").toString("base64url");
 }
 
 export function decodeCiFailureSeen(token: string | null | undefined): CiFailureSeen | null {
@@ -567,15 +584,19 @@ export function decodeCiFailureSeen(token: string | null | undefined): CiFailure
   if (!seen || typeof seen.headSha !== "string" || !seen.headSha.trim() || typeof seen.seenAt !== "string" ||
     !Number.isFinite(Date.parse(seen.seenAt)) || (seen.check !== null && typeof seen.check !== "string") ||
     typeof seen.failures !== "number" || !Number.isInteger(seen.failures) || seen.failures < 0) return null;
-  return { headSha: seen.headSha, seenAt: seen.seenAt, check: seen.check, failures: seen.failures };
+  return { headSha: seen.headSha, seenAt: seen.seenAt, check: seen.check, failures: seen.failures, ...(seen.billing === true ? { billing: true } : {}) };
 }
 
 function layerCiRed(layer: StackLayerDto): boolean {
   return layer.ciStatus === "failure" || (layer.checks?.failure ?? 0) > 0;
 }
 
-function ciFailureSeenCovers(seen: CiFailureSeen | null, layer: StackLayerDto, nowMs: number): boolean {
-  if (!seen || !sameHead(seen.headSha, layer.headSha)) return false;
+function seenForAnotherCause(seen: CiFailureSeen, waitReason: string | null): boolean {
+  return !!seen.billing !== (waitReason === "ci_billing_blocked");
+}
+
+function ciFailureSeenCovers(seen: CiFailureSeen | null, layer: StackLayerDto, waitReason: string | null, nowMs: number): boolean {
+  if (!seen || !sameHead(seen.headSha, layer.headSha) || seenForAnotherCause(seen, waitReason)) return false;
   const shownFor = nowMs - Date.parse(seen.seenAt);
   if (!(shownFor >= 0 && shownFor < CI_FAILURE_SEEN_REMINDER_MS)) return false;
   if (!layerCiRed(layer)) return true;
@@ -583,9 +604,14 @@ function ciFailureSeenCovers(seen: CiFailureSeen | null, layer: StackLayerDto, n
   return (layer.checks?.failure ?? 0) === seen.failures && seen.check !== null && failing === seen.check;
 }
 
-function autoLandCiFailureAt(stack: StackDto, layer: StackLayerDto): boolean {
+function autoLandWaitReasonAtHead(stack: StackDto, layer: StackLayerDto): string | null {
   const wait = autoLandWaitOn(stack, layer);
-  return wait?.reason === "ci_failure" && sameHead(wait.headSha, layer.headSha);
+  return wait && sameHead(wait.headSha, layer.headSha) ? wait.reason : null;
+}
+
+function autoLandCiFailureAt(stack: StackDto, layer: StackLayerDto): boolean {
+  const reason = autoLandWaitReasonAtHead(stack, layer);
+  return reason === "ci_failure" || reason === "ci_billing_blocked";
 }
 
 export function ciFailureSeenAfterRead(stack: StackDto, token: string | null | undefined, nowMs: number): string | null {
@@ -601,12 +627,13 @@ export function ciFailureSeenAfterRead(stack: StackDto, token: string | null | u
 
 function ciFailureShown(stack: StackDto, layer: StackLayerDto | undefined, reason: StackBlockerReason | null,
   blocker: string | null): Omit<CiFailureSeen, "seenAt"> | null {
-  if (!layer?.headSha || reason !== "ci_failed" || blocker === CI_DID_NOT_FINISH_BLOCKER) return null;
+  if (!layer?.headSha || (reason !== "ci_failed" && reason !== "ci_billing_blocked") || blocker === CI_DID_NOT_FINISH_BLOCKER) return null;
   if (!layerCiRed(layer) && !autoLandCiFailureAt(stack, layer)) return null;
   return {
     headSha: layer.headSha,
     check: layerCiRed(layer) ? layer.checks?.failingName?.trim() || null : null,
     failures: layerCiRed(layer) ? layer.checks?.failure ?? 0 : 0,
+    ...(reason === "ci_billing_blocked" ? { billing: true } : {}),
   };
 }
 
@@ -641,7 +668,9 @@ function layerAttention(
     if (!queueJudges && boundDirty(layer)) {
       return hardBlock(`Merge conflicts${layer.parentBranch ? ` vs ${layer.parentBranch}` : ""}`, "merge_conflict");
     }
-    if (!queueJudges && layerCiRed(layer) && !ciFailureSeenCovers(seen, layer, nowMs)) {
+    const waitReason = autoLandWaitReasonAtHead(stack, layer);
+    if (!queueJudges && layerCiRed(layer) && !ciFailureSeenCovers(seen, layer, waitReason, nowMs)) {
+      if (waitReason === "ci_billing_blocked") return hardBlock(CI_BILLING_BLOCKED_BLOCKER, "ci_billing_blocked");
       const name = layer.checks?.failingName?.trim();
       const onBase = ciFailureOnBase(stack, layer);
       return hardBlock(`CI failed${name ? ` — ${name}` : ""}${onBase ? `. ${onBase}` : ""}`, "ci_failed");
@@ -674,10 +703,12 @@ function layerAttention(
   // Compare with the observed promote/land head, never the enrollment or verify head.
   if (!sameHead(bounce.bounceDetail?.headSha ?? bounce.verifyHeadSha, layer.headSha) ||
     (bounce.bounceDetail?.prNumber != null && bounce.bounceDetail.prNumber !== layer.prNumber)) return none;
-  if (kind === "ci_failure" && !bounce.bounceDetail?.batch && (headChecksAllGreen(layer) || headChecksRerunning(layer))) return none;
+  const approvalMissing = saysWorkflowApproval(bounce.bounceDetail?.message);
+  if (kind === "ci_failure" && !bounce.bounceDetail?.batch && !(approvalMissing && stack.autoEnqueueWhenReady !== true) &&
+    (headChecksAllGreen(layer) || headChecksRerunning(layer))) return none;
   if (kind === "ci_timeout" && headChecksAllGreen(layer)) return none;
   const label = mergeQueueBounceLabel(bounce);
-  return { blocker: label, reason: "bounce", bounceKind: kind, bounce };
+  return { blocker: label, reason: approvalMissing ? "ci_needs_approval" : "bounce", bounceKind: kind, bounce };
 }
 
 const UNIT_ABANDONED_BLOCKER_PREFIX = "Review unit abandoned: based on ";
@@ -731,9 +762,11 @@ function switchedOffByAnotherActor(stack: StackDto): AutoLandOffReason | undefin
 }
 
 const AUTO_LAND_CI_PENDING_ATTENTION_MS = 45 * 60_000;
+const AUTO_LAND_NO_RUNNER_ATTENTION_MS = 15 * 60_000;
 const AUTO_LAND_CI_CANCELLED_ATTENTION_MS = 10 * 60_000;
 const AUTO_LAND_VORTEX_WAIT_ATTENTION_MS = 30 * 60_000;
 const AUTO_LAND_PROMOTE_FAILED_ATTEMPTS = 3;
+const CI_BILLING_BLOCKED_BLOCKER = AUTO_LAND_WAITS.ci_billing_blocked.words;
 const AUTO_LAND_CI_FAILED_BLOCKER = "CI failed — Auto land reads a failing check on GitHub at this head";
 const AUTO_LAND_CI_PENDING_PREFIX = "CI pending for ";
 const AUTO_LAND_CI_CANCELLED_PREFIX = "CI cancelled for ";
@@ -834,10 +867,15 @@ type WaitNamedAtOnce = (
 ) => NamedBlocker | null;
 
 const WAIT_NAMED_AT_ONCE: Readonly<Record<AutoLandWaitReasonOf<"now">, WaitNamedAtOnce>> = {
-  ci_failure: (wait, layer, seen, nowMs) => ciFailureSeenCovers(seen, layer, nowMs) ? null : {
+  ci_failure: (wait, layer, seen, nowMs) => ciFailureSeenCovers(seen, layer, wait.reason, nowMs) ? null : {
     blocker: wait.detail?.trim() ? `${AUTO_LAND_CI_FAILED_BLOCKER}. ${wait.detail.trim()}` : AUTO_LAND_CI_FAILED_BLOCKER,
     reason: "ci_failed",
   },
+  ci_billing_blocked: (wait, layer, seen, nowMs) => ciFailureSeenCovers(seen, layer, wait.reason, nowMs) ? null : {
+    blocker: CI_BILLING_BLOCKED_BLOCKER,
+    reason: "ci_billing_blocked",
+  },
+  ci_needs_approval: () => ({ blocker: AUTO_LAND_WAITS.ci_needs_approval.words, reason: "ci_needs_approval" }),
   members_remaining: (wait) => ({
     blocker: `${AUTO_LAND_MEMBERS_REMAINING_PREFIX}${wait.detail ?? AUTO_LAND_WAITS.members_remaining.words}`,
     reason: "auto_land_members_remaining",
@@ -846,6 +884,10 @@ const WAIT_NAMED_AT_ONCE: Readonly<Record<AutoLandWaitReasonOf<"now">, WaitNamed
 
 function ciCancelledSteps(layer: StackLayerDto, wait: NonNullable<StackDto["autoLandWait"]>): string {
   return `CI on ${layer.branch} at ${layer.headSha ?? "its head"} was cancelled and has not run again${wait.detail?.trim() ? ` (${wait.detail.trim()})` : ""}, and Auto land will not queue an unfinished head. Nothing starts a cancelled check again by itself, and nothing on ${layer.branch} needs a change for it. Find its run (gh run list --branch ${layer.branch}) and start it again: gh run rerun <run-id> --failed starts the cancelled jobs, gh run rerun <run-id> the whole run. GitHub allows that for 30 days after the run first started; after that, push a new commit. If it is cancelled again or no runner takes the job, tell the human. Do not retarget the PR base.`;
+}
+
+function noRunnerSteps(layer: StackLayerDto, wait: NonNullable<StackDto["autoLandWait"]>): string {
+  return `${runnerWaitOf(wait)}. No other check of ${layer.branch} at ${layer.headSha ?? "its head"} is running, and Auto land will not queue an unfinished head. No commit helps here: do not patch or push, and do not run the job again, because it would wait for the same runners. Tell the human which job waits and since when, and that a person has to look at the runners with these labels: whether they are online, not stuck on another job, and open to this repository. The job starts by itself once one of them is free. Do not retarget the PR base.`;
 }
 
 function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
@@ -859,9 +901,9 @@ function autoLandWaitNamed(stack: StackDto, layer: StackLayerDto, nowMs: number,
     case "now":
       return (WAIT_NAMED_AT_ONCE as Readonly<Record<string, WaitNamedAtOnce>>)[wait.reason]?.(wait, layer, seen, nowMs) ?? null;
     case "ci_pending":
-      return waited >= AUTO_LAND_CI_PENDING_ATTENTION_MS && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
+      return waited >= (noRunnerTakesTheJob(wait) ? AUTO_LAND_NO_RUNNER_ATTENTION_MS : AUTO_LAND_CI_PENDING_ATTENTION_MS) && !ciPendingReminderSeen(wait.since, ciPendingSeenAt, nowMs)
         ? {
-          blocker: `${AUTO_LAND_CI_PENDING_PREFIX}${minutes}m — a check on this head has not finished, so Auto land will not queue it`,
+          blocker: `${AUTO_LAND_CI_PENDING_PREFIX}${minutes}m — ${runnerWaitOf(wait) ? `${runnerWaitOf(wait)}. ` : "a check on this head has not finished, so "}Auto land will not queue it`,
           reason: "auto_land_ci_pending",
         }
         : null;
@@ -972,6 +1014,8 @@ const AGENTS_CANNOT_CLEAR: readonly StackBlockerReason[] = [
   "vortex_out_of_quota",
   "vortex_skipped",
   "unit_abandoned",
+  "ci_billing_blocked",
+  "ci_needs_approval",
 ];
 
 const AUTO_RESOLVE_REASONS: readonly StackBlockerReason[] = ["restack_conflict", "merge_conflict"];
@@ -1110,7 +1154,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       detail: null,
-      steps: `Vortex's review of #${layer.prNumber} at ${layer.headSha ?? "its head"} failed and nothing will run it again by itself, so Auto land waits. There are no findings to fix. Run the review again with ${startReviewCommand(stack, layer)} (the MCP tool review_start_pr is the same start), which prints whether Vortex started; a new commit pushed to ${layer.branch} also queues one. If it fails again, tell the human.`,
+      steps: vortexNotConnectedSteps(stack, layer) ?? `Vortex's review of #${layer.prNumber} at ${layer.headSha ?? "its head"} failed and nothing will run it again by itself, so Auto land waits. There are no findings to fix. Run the review again with ${startReviewCommand(stack, layer)} (the MCP tool review_start_pr is the same start), which prints whether Vortex started; a new commit pushed to ${layer.branch} also queues one. If it fails again, tell the human.`,
     };
   }
   const vortexSkip = vortexIdleSkipBlocker(layer);
@@ -1126,6 +1170,17 @@ export function stackRepair(
     };
   }
   const wait = autoLandWaitOn(stack, layer);
+  if (reason === "ci_needs_approval") {
+    return {
+      kind: "auto_land_waiting",
+      prNumber: layer.prNumber,
+      headSha: layer.headSha ?? null,
+      branch: layer.branch,
+      since: wait?.since ?? bounce?.finishedAt ?? new Date(nowMs).toISOString(),
+      reason,
+      steps: workflowApprovalSteps(stack, layer, wait?.reason === reason ? wait.detail : null),
+    };
+  }
   if (wait?.reason === "members_remaining" && reason === "auto_land_members_remaining") {
     return {
       kind: "members_remaining",
@@ -1143,7 +1198,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       since: wait.since,
-      steps: wait.reason === "ci_cancelled" ? ciCancelledSteps(layer, wait) : `A check on ${layer.branch} at ${layer.headSha ?? "its head"} has been pending since ${wait.since}, and Auto land will not queue an unfinished head. List the head's checks (gh api repos/${stack.owner}/${stack.repo}/commits/${layer.headSha ?? "<sha>"}/check-runs, and gh run list --branch ${layer.branch}) and find the one that never finished. Re-run it (gh run rerun <run-id>) if it is stuck or was never picked up. If it is a required check that no workflow reports, or it fails again, tell the human. Push a fix only when the check is red for a reason in the code. Do not retarget the PR base.`,
+      steps: wait.reason === "ci_cancelled" ? ciCancelledSteps(layer, wait) : noRunnerTakesTheJob(wait) ? noRunnerSteps(layer, wait) : `A check on ${layer.branch} at ${layer.headSha ?? "its head"} has been pending since ${wait.since}, and Auto land will not queue an unfinished head. List the head's checks (gh api repos/${stack.owner}/${stack.repo}/commits/${layer.headSha ?? "<sha>"}/check-runs, and gh run list --branch ${layer.branch}) and find the one that never finished. Re-run it (gh run rerun <run-id>) if it is stuck or was never picked up. If it is a required check that no workflow reports, or it fails again, tell the human. Push a fix only when the check is red for a reason in the code. Do not retarget the PR base.`,
     };
   }
   if (wait && reason === "auto_land_vortex_wait" && vortexApprovedAtHeadMs(layer) != null) {
@@ -1163,7 +1218,7 @@ export function stackRepair(
       headSha: layer.headSha ?? null,
       branch: layer.branch,
       since: wait.since,
-      steps: `Auto land has waited since ${wait.since} for an approving Vortex review of ${layer.branch} at ${layer.headSha ?? "its head"}, and no Vortex run is working on it. Read the PR's latest Vortex review (gh api repos/${stack.owner}/${stack.repo}/pulls/${layer.prNumber}/reviews). If it has findings, verify and fix the real ones on ${layer.branch} with an ordinary push, or record a wrong one with mg dismiss as mergestorm-pr-loop describes. If no review exists at this head, or it failed or was skipped, tell the human: nothing re-reviews this head until they re-run the review or push a new head.`,
+      steps: vortexNotConnectedSteps(stack, layer) ?? `Auto land has waited since ${wait.since} for an approving Vortex review of ${layer.branch} at ${layer.headSha ?? "its head"}, and no Vortex run is working on it. Read the PR's latest Vortex review (gh api repos/${stack.owner}/${stack.repo}/pulls/${layer.prNumber}/reviews). If it has findings, verify and fix the real ones on ${layer.branch} with an ordinary push, or record a wrong one with mg dismiss as mergestorm-pr-loop describes. If no review exists at this head, or it failed or was skipped, tell the human: nothing re-reviews this head until they re-run the review or push a new head.`,
     };
   }
   if (wait && reason === "auto_land_ci_unreadable") {
@@ -1188,6 +1243,17 @@ export function stackRepair(
       since: stack.autoLandDecidedAt,
       reason,
       steps: `Auto land is on for this stack and has not finished deciding it since ${stack.autoLandDecidedAt}, so nothing will queue #${layer.prNumber} by itself until it does. GitHub or Mergestorm errors while Auto land reads the stack can cause this. Nothing on ${layer.branch} needs a change: do not patch or push for this. If it lasts, tell the human that Auto land has not finished a decision on this stack since ${stack.autoLandDecidedAt}. It ends by itself once a decision finishes. Do not toggle Auto land yourself, and do not retarget the PR base.`,
+    };
+  }
+  if (wait && reason === "ci_billing_blocked") {
+    return {
+      kind: "auto_land_waiting",
+      prNumber: layer.prNumber,
+      headSha: layer.headSha ?? null,
+      branch: layer.branch,
+      since: wait.since,
+      reason: wait.reason,
+      steps: `GitHub marked the checks on ${layer.branch} at ${layer.headSha ?? "its head"} as failed without starting them, because recent payments failed or the Actions spending limit is reached. Nothing on ${layer.branch} needs a change: do not patch or push for this. Tell the human: the GitHub billing owner of ${stack.owner} has to check payments and the Actions spending limit. After that the failed checks have to run again: gh run list --branch ${layer.branch}, then gh run rerun <run-id> --failed. Do not run them again before the billing problem is solved, and do not retarget the PR base.`,
     };
   }
   if (wait && reason === "auto_land_waited") {
@@ -1370,7 +1436,7 @@ export function stackBlockers(stack: StackDto, entries: MergeQueueEntryDto[] = [
       }
     }
     if (!result.blocker && selected) {
-      const offReason = switchedOffByAnotherActor(stack);
+      const offReason = queue.some(staysInQueue) ? undefined : switchedOffByAnotherActor(stack);
       if (offReason) {
         result = { blocker: `${AUTO_LAND_SWITCHED_OFF_PREFIX}${AUTO_LAND_SWITCHED_OFF_BY[offReason]}`,
           reason: "auto_land_switched_off", bounceKind: null };
@@ -1513,6 +1579,7 @@ const ATTENTION_AGES_MS: readonly number[] = [...new Set([
   AUTO_RESOLVE_ENQUEUE_GRACE_MS,
   AUTO_LAND_CI_UNREADABLE_ATTENTION_MS,
   AUTO_LAND_CI_CANCELLED_ATTENTION_MS,
+  AUTO_LAND_NO_RUNNER_ATTENTION_MS,
   MERGE_QUEUE_CI_OBSERVATION_FRESH_MS,
   STACK_AGENT_QUEUED_STALE_MS,
   MERGE_QUEUE_JOB_NOT_TAKEN_MS,

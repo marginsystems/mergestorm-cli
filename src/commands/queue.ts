@@ -110,7 +110,7 @@ export function buildQueueListLines(
       : (entry.pause ? "paused" : queueEntryNote(entry, nowMs)) ?? (entry.bounceReason ? mergeQueueBounceLabel(entry) : null);
     const prNumber = entry.bounceDetail?.prNumber != null && entry.bounceDetail.prNumber > 0
       ? entry.bounceDetail.prNumber
-      : entry.pause ? null : ownPrInWaitReason(entry.waitReason);
+      : entry.pause ? null : ownPrInWaitReason(entry.waitReason, entry.state);
     const headSha = entry.bounceDetail?.headSha ?? entry.verifyHeadSha;
     const pr = prNumber != null
       ? `  #${prNumber}${headSha ? `@${headSha.slice(0, 7)}` : ""}`

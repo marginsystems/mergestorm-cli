@@ -513,6 +513,17 @@ describe("queue commands", { concurrency: false }, () => {
     assert.equal(row!.match(/#12/g)?.length, 1);
   });
 
+  test("a queued row takes no number from its reason, which may name another PR (#12410)", () => {
+    for (const waitReason of ["#12 was cancelled", "#11 head moved before it landed"]) {
+      const row = strip(buildQueueListLines([{ ...entry, state: "queued", waitReason }])[0]!);
+      assert.ok(row.includes(waitReason), row);
+      assert.equal(row.match(/#\d+/g)?.length, 1, row);
+    }
+    const leftOut = strip(buildQueueListLines([{ ...entry, state: "queued", waitReason: "left out of merge queue batch abcd1234: #12 was cancelled" }])[0]!);
+    assert.equal(leftOut.match(/#12/g)?.length, 2, leftOut);
+    assert.equal(strip(buildQueueListLines([entry])[0]!).match(/#42/g)?.length, 2);
+  });
+
   test("the queue list puts the stewardess's advice under its entry, within the width of the list", () => {
     const text = "Keep apart from #12 and #15: both change the function that claims the next entry. Goes well with #14: two parts of one export.";
     const advised = { ...entry, state: "queued" as const, stewardess: { text, at: "2026-12-24T20:00:00Z" } };

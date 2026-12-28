@@ -27,6 +27,7 @@ async function fixture(t: TestContext) {
   git("add", ".");
   git("commit", "-qm", "first");
   const requests: { box: string; route: string; input: Record<string, unknown> }[] = [];
+  const turns: { action: string; ticket: string; after?: string }[] = [];
   const state = {
     renderer: "Mesa", deny: false, code: 0, failStop: false, failClose: false, failImport: false,
     archive: gzipSync("static build output"),
@@ -40,8 +41,19 @@ async function fixture(t: TestContext) {
     const input = route === "browser/shared/import" ? { upload: Buffer.concat(body) }
       : route === "browser/export" ? { folder: new URL(req.url!, "http://localhost").searchParams.get("folder") }
       : body.length && route !== "sync" ? JSON.parse(Buffer.concat(body).toString()) : {};
-    requests.push({ box, route, input });
     const send = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (req.url === "/api/v1/boxes/browser-queue") {
+      turns.push({ action: input.action, ticket: input.ticket, after: requests.at(-1)?.route });
+      if (input.action === "leave") return send({ left: true });
+      return send({
+        revision: "test",
+        queue: {
+          position: 1, waiting: 1, connected_hosts: 1, starting_hosts: 0, available: 1, capacity: 3,
+          max_capacity: 6, reason: "available",
+        },
+      });
+    }
+    requests.push({ box, route, input });
     if (route === "list") return send({ boxes: [] });
     if (!box && state.deny && input.machine === "nvidia") return send({ error: "gpu_daily_limit", message: "GPU allowance exhausted" }, 403);
     if (!box) return send({ box: { ...input, state: "running", id: String(++next) } });
@@ -66,11 +78,11 @@ async function fixture(t: TestContext) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const apiBase = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   const client = createBrowserClient({ apiKey: "test", apiBase, ignoreEnv: true });
-  return { cwd, client, requests, state };
+  return { cwd, client, requests, state, turns };
 }
 
 test("two opens at one checkout have independent keys and snapshots, with no sync on input", async t => {
-  const { cwd, client, requests } = await fixture(t);
+  const { cwd, client, requests, turns } = await fixture(t);
   const open = () => client.open({ cwd, folder: "dist", command: "build", setup: false }, new AbortController().signal, () => {});
   const a = await open();
   await writeFile(join(cwd, "index.html"), "changed");
@@ -91,6 +103,7 @@ test("two opens at one checkout have independent keys and snapshots, with no syn
   assert.equal(route("runs")[0].input.setup, false);
   assert.match(String(route("runs")[1].input.command), /playwright.*chromium/);
   await a.close();
+  assert.deepEqual(turns, []);
 });
 
 test("GPU eligibility and renderer failures never fall back to another machine", async t => {
@@ -130,7 +143,7 @@ test("a GPU URL sends no worktree or commands and uses one reservation for every
 });
 
 test("a GPU folder builds on Linux and transfers the static archive after releasing the builder", async t => {
-  const { cwd, client, requests, state } = await fixture(t);
+  const { cwd, client, requests, state, turns } = await fixture(t);
   state.renderer = "ANGLE (NVIDIA)";
   const connection = await client.open({
     cwd, folder: "dist/build #1", size: "nvidia", command: "npm run build", setup: false,
@@ -154,6 +167,12 @@ test("a GPU folder builds on Linux and transfers the static archive after releas
   const [reserve, upload, opened, closed] = requests.filter(r => r.box === connection.boxId);
   const session = String(reserve.input.session);
   assert.match(session, /^[0-9a-f]{64}$/);
+  assert.match(turns[0].ticket, /^[0-9a-f]{64}$/);
+  assert.notEqual(turns[0].ticket, session);
+  assert.deepEqual(turns, [
+    { action: "join", ticket: turns[0].ticket, after: "stop" },
+    { action: "leave", ticket: turns[0].ticket, after: "browser/shared/reserve" },
+  ]);
   assert.deepEqual(upload.input.upload, Buffer.concat([Buffer.from(session), state.archive]));
   assert.equal(opened.input.session, session);
   assert.equal(opened.input.folder, ".");

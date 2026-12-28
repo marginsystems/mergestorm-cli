@@ -8,6 +8,7 @@ import type { Config } from "../config.js";
 import { plainServerText } from "../errors.js";
 import { BoxApiError, createBoxApi, type BoxApi, type SetupChoice } from "./box-api.js";
 import { acquirePreview, stagePreview } from "./browser-pool.js";
+import type { BrowserProgress, BrowserQueueStatus } from "./browser-queue.js";
 import { exitCodeOf, followRun } from "./follow-run.js";
 import { getBox } from "./get-box.js";
 import { systemClock, withRetry } from "./retry.js";
@@ -57,7 +58,7 @@ export type BrowserConnection = {
 };
 
 export type BrowserClient = {
-  open: (input: BrowserOptions, signal: AbortSignal, progress: (message: string) => void) => Promise<BrowserConnection>;
+  open: (input: BrowserOptions, signal: AbortSignal, progress: BrowserProgress) => Promise<BrowserConnection>;
 };
 
 export class BrowserCleanupError extends BoxApiError {
@@ -114,6 +115,10 @@ async function release(api: BoxApi, id: string, session?: string): Promise<void>
   } catch (error) {
     if (!(error instanceof BoxApiError && (error.status === 410 || error.status === 404 && (!session || error.code === "box_not_found")))) throw error;
   }
+}
+
+export function getBrowserQueue(cfg: Config, signal?: AbortSignal): Promise<BrowserQueueStatus> {
+  return createBoxApi(cfg).browserQueue(signal);
 }
 
 export function createBrowserClient(cfg: Config): BrowserClient {

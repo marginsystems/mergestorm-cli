@@ -26,17 +26,37 @@ test("parallel first runs agree on one saved id, readable by the user only", asy
 
 test("the key is a sha256 of the saved id and the worktree's path", async (t) => {
   const home = folder(t);
-  const key = await workspaceKey("/work/one", home);
+  const key = await workspaceKey("/work/one", home, null);
   const id = readFileSync(path.join(home, "box-machine-id"), "utf8").trim();
   assert.equal(key, createHash("sha256").update(`${id}\n/work/one`).digest("hex"));
-  assert.notEqual(await workspaceKey("/work/two", home), key);
+  assert.notEqual(await workspaceKey("/work/two", home, null), key);
+});
+
+test("two Breeze chats that share a home and a folder name get a machine each, and one chat keeps its own", async (t) => {
+  const home = folder(t);
+  const [first, second] = ["6a1f0000-0000-4000-8000-000000000001", "6a1f0000-0000-4000-8000-000000000002"] as const;
+  const before = process.env.MERGESTORM_CHAT_ID;
+  t.after(() => {
+    if (before === undefined) delete process.env.MERGESTORM_CHAT_ID;
+    else process.env.MERGESTORM_CHAT_ID = before;
+  });
+  const keysOf = async (chatId: string | undefined) => {
+    if (chatId === undefined) delete process.env.MERGESTORM_CHAT_ID;
+    else process.env.MERGESTORM_CHAT_ID = chatId;
+    return [await boxKey("/workspace/shop", "linux", home), await boxKey("/workspace/shop", "nvidia", home)];
+  };
+  const own = await keysOf(first);
+  assert.deepEqual(await keysOf(first), own);
+  const all = [...own, ...await keysOf(second), ...await keysOf(undefined)];
+  assert.equal(new Set(all).size, all.length);
+  assert.deepEqual(await keysOf("not-a-chat"), await keysOf(undefined));
 });
 
 test("a Linux box keeps the worktree's key and an NVIDIA box has one of its own", async (t) => {
   const home = folder(t);
-  const key = await workspaceKey("/work/one", home);
-  assert.equal(await boxKey("/work/one", "linux", home), key);
-  assert.equal(await boxKey("/work/one", "nvidia", home), createHash("sha256").update(`${key}\nnvidia`).digest("hex"));
+  const key = await workspaceKey("/work/one", home, null);
+  assert.equal(await boxKey("/work/one", "linux", home, null), key);
+  assert.equal(await boxKey("/work/one", "nvidia", home, null), createHash("sha256").update(`${key}\nnvidia`).digest("hex"));
 });
 
 test("the label names the worktree's folder and the repository's", async (t) => {

@@ -137,6 +137,8 @@ export {
   type CommandErrorExtras,
 } from "../errors.js";
 
+export { autoReviewSkipText } from "../skip-reason.js";
+
 export {
   REVIEW_POLL_BACKOFF_MS,
   REVIEW_POLL_DEFAULT_TIMEOUT_MS,
@@ -225,7 +227,7 @@ export {
   type StackRepairHint,
 } from "../stack-blockers.js";
 
-export { queueEntryNote } from "../stack-queue-wait.js";
+export { queueEntryNote, queueLandingTimeNote } from "../stack-queue-wait.js";
 
 export {
   evaluateStackRead,
@@ -297,7 +299,8 @@ export {
 } from "../web-api.js";
 
 export { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
-export { BrowserCleanupError, createBrowserClient, type BrowserAction, type BrowserClient, type BrowserConnection, type BrowserFrame, type BrowserOptions } from "../boxes/browser.js";
+export { BrowserCleanupError, createBrowserClient, getBrowserQueue, type BrowserAction, type BrowserClient, type BrowserConnection, type BrowserFrame, type BrowserOptions } from "../boxes/browser.js";
+export { describeBrowserQueue, type BrowserQueueStatus } from "../boxes/browser-queue.js";
 export { boxKey } from "../boxes/workspace.js";
 export { stopEach, worktreeBoxes } from "../commands/box.js";
 export {

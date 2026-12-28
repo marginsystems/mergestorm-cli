@@ -178,10 +178,10 @@ test("what's new covers the shipped package version (no empty pane)", () => {
   const rows = buildBannerRows(loggedIn(cliVersion()), 120);
   const text = stripAnsi(rows.join("\n"));
   assert.match(text, new RegExp(`New in v${cliVersion().replace(/\./g, "\\.")}`));
-  assert.match(text, /MCP browsers share NVIDIA machines/);
+  assert.match(text, /MCP shows your NVIDIA browser queue/);
 
   const narrowText = stripAnsi(buildBannerRows(loggedIn(cliVersion()), 80).join("\n"));
-  assert.match(narrowText, /MCP browsers/);
+  assert.match(narrowText, /MCP shows/);
 });
 
 test("idle banner paints every tornado row verbatim", () => {

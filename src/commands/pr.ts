@@ -1,6 +1,7 @@
 import { getPrVortexReview, startPrVortexReview, type PrReviewStartResult, type PrVortexReview } from "../api.js";
 import { loadConfig } from "../config.js";
 import { CommandError, REVIEW_EXIT, rateLimitedMessage } from "../errors.js";
+import { autoReviewSkipText } from "../skip-reason.js";
 import { ansi } from "../ui/ansi.js";
 import { renderFindings, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
@@ -151,8 +152,9 @@ function printPretty(envelope: PrVortexReview): void {
   console.log(`Status:        ${envelope.status}`);
   if (envelope.verdict) console.log(`Verdict:       ${ansi.bold(envelope.verdict)}`);
   if (envelope.head_sha) console.log(`Head:          ${envelope.head_sha}`);
+  if (envelope.newer_head_sha) console.log(`Newer head:    ${envelope.newer_head_sha} (this review does not cover it)`);
   console.log(`Finding count: ${envelope.finding_count}`);
-  if (envelope.skip_reason) console.log(`Skip reason:   ${envelope.skip_reason}`);
+  if (envelope.skip_reason) console.log(`Skip reason:   ${autoReviewSkipText(envelope) ?? envelope.skip_reason}`);
   const summary = envelope.summary ? humanSummary(envelope.summary) : null;
   if (summary) console.log(summary);
   renderFindings(envelope.findings as ReviewFindings | null, {

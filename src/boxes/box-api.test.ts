@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import { CommandError } from "../errors.js";
 import { BoxApiError, createBoxApi } from "./box-api.js";
+import { getBrowserQueue } from "./browser.js";
 import { STATUS_FRAME, STDOUT_FRAME, encodeFrame } from "./frames.js";
 
 type Seen = { method: string; url: string; auth: string | undefined; client: string | undefined; type: string | undefined; body: Buffer };
@@ -34,7 +35,8 @@ async function serve(t: TestContext, answer: (seen: Seen, res: ServerResponse, r
     server.close();
   });
   const apiBase = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { calls, api: createBoxApi({ apiKey: "msk_live_test", apiBase, ignoreEnv: true }, { silenceLimitMs, unpackLimitMs }) };
+  const cfg = { apiKey: "msk_live_test", apiBase, ignoreEnv: true };
+  return { calls, cfg, api: createBoxApi(cfg, { silenceLimitMs, unpackLimitMs }) };
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -42,6 +44,40 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 }
 
 const BOX = { id: "b 1", workspace_key: "k", label: "l", size: 2, state: "running", waiting_for: null, requested_at: "2026-12-23T00:00:00Z", end_reason: null };
+
+test("read-only queue and ticket polls use the same authenticated route without disclosing private metadata", async t => {
+  const queue = {
+    position: null, waiting: 3, connected_hosts: 1, starting_hosts: 1, capacity: 3, available: 0, max_capacity: 6, reason: "provider_capacity",
+  };
+  const ticket = "a".repeat(64);
+  let events = 0;
+  const { calls, cfg, api } = await serve(t, (seen, res) => {
+    if (seen.method === "GET") return json(res, 200, { queue: { ...queue, token: "private" }, revision: "r" });
+    const { action } = JSON.parse(seen.body.toString());
+    if (action === "leave") return json(res, 200, { left: true });
+    events += 1;
+    json(res, 200, { queue: { ...queue, position: events === 1 ? 2 : 1, ticket, host: "private" }, revision: String(events) });
+  });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await getBrowserQueue(cfg, signal), queue);
+  const joined = await api.browserTurn(ticket, undefined, signal);
+  assert.deepEqual(joined.queue, { ...queue, position: 2 });
+  const head = await api.browserTurn(ticket, joined, signal);
+  await api.browserTurn(ticket, head, signal);
+  await api.leaveBrowserQueue(ticket, signal);
+  for (const call of calls) {
+    assert.equal(call.auth, "Bearer msk_live_test");
+    assert.equal(call.url, "/api/v1/boxes/browser-queue");
+  }
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].body.length, 0);
+  assert.deepEqual(calls.slice(1).map(call => JSON.parse(call.body.toString())), [
+    { action: "join", ticket },
+    { action: "wait", ticket, revision: "1", wait_s: 12 },
+    { action: "wait", ticket, revision: "2", wait_s: 5 },
+    { action: "leave", ticket },
+  ]);
+});
 
 test("every call goes to its route with the API key", async (t) => {
   const { api, calls } = await serve(t, (seen, res) => {

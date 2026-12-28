@@ -5,6 +5,7 @@ import type {
   AutoLandOffReason, AutoLandWaitReason, AutoLandWaitReasonOf, MergeQueueBatchCiCheckState, MergeQueueEntryDto, StackDto, StackLayerDto,
 } from "./stack-dto.js";
 import {
+  stackBlockerClockEdges,
   AUTO_LAND_VORTEX_THROTTLED_BLOCKER,
   CI_DID_NOT_FINISH_BLOCKER,
   VORTEX_FINDINGS_NEED_PERSON,
@@ -566,6 +567,7 @@ test("the agents-busy hold names exactly the blockers no agent run clears", () =
     draft_pr: true,
     merge_conflict: true,
     ci_failed: false,
+    ci_billing_blocked: true,
     vortex_failed: false,
     vortex_out_of_quota: true,
     vortex_skipped: true,
@@ -582,6 +584,7 @@ test("the agents-busy hold names exactly the blockers no agent run clears", () =
     auto_land_off: false,
     auto_land_switched_off: false,
     auto_land_ci_pending: false,
+    ci_needs_approval: true,
     auto_land_members_remaining: false,
     auto_land_vortex_wait: false,
     auto_land_promote_failed: false,
@@ -782,6 +785,10 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
         /GitHub allows that for 30 days after the run first started; after that, push a new commit/,
         /If it is cancelled again or no runner takes the job, tell the human/,
       ] },
+    { label: "ci_cancelled that no runner took", now: 10 * MINUTE,
+      stack: waiting("ci_cancelled", { detail: "unit, e2e (no runner took them for 24 hours; check their runs-on labels first)" }),
+      blocker: "CI cancelled for 10m — unit, e2e (no runner took them for 24 hours; check their runs-on labels first) did not run again, so Auto land will not queue this head",
+      repair: "ci_pending", steps: [/has not run again \(unit, e2e \(no runner took them for 24 hours; check their runs-on labels first\)\), and Auto land/] },
     { label: "ci_cancelled without names", stack: waiting("ci_cancelled"), now: 10 * MINUTE,
       blocker: "CI cancelled for 10m — a cancelled check did not run again, so Auto land will not queue this head",
       repair: "ci_pending", steps: [/was cancelled and has not run again, and Auto land/] },
@@ -811,6 +818,13 @@ test("Auto land's recorded wait is a wait until it means attention, then names t
       blocker: null, check: (result) => assert.deepEqual(result.busy.map((entry) => entry.agent), ["vortex"]) },
     { label: "vortex_not_green idle at 40m", stack: waiting("vortex_not_green"), now: 40 * MINUTE,
       blocker: "No green Vortex review for 40m — Auto land is waiting for an approving Vortex review at this head", repair: "vortex_not_green" },
+    { label: "vortex_not_green where Vortex does not watch the repository", now: 40 * MINUTE, repair: "vortex_not_green",
+      stack: { ...waiting("vortex_not_green"), vortexReviewOff: "vortex_not_connected", queueTakesUnreviewed: true },
+      steps: [/^Vortex does not watch /, /do not re-run the review/, /Install Vortex on it \(https:\/\/github\.com\/apps\/mergestorm-vortex\/installations\/new\)/,
+        /land without a review: mg queue add .*do not queue it yourself\.$/] },
+    { label: "vortex_not_green unwatched, where the queue wants a review too", now: 40 * MINUTE, repair: "vortex_not_green",
+      stack: { ...waiting("vortex_not_green"), vortexReviewOff: "vortex_not_connected" },
+      steps: [/^Vortex does not watch (?!.*mg queue add)/] },
     { label: "vortex_not_green 503m old, seconds after Vortex approved the head", stack: approvedWait(503 * MINUTE - 8_000),
       now: 503 * MINUTE, blocker: null, check: (result) => assert.deepEqual(result.issues, []) },
     { label: "vortex_not_green 29m after Vortex approved the head", stack: approvedWait(474 * MINUTE), now: 503 * MINUTE, blocker: null },
@@ -1058,6 +1072,19 @@ test("a bounce or a recorded Auto land off reason is attention only while it sti
       repair: "auto_land_switched_off",
       steps: [/do not patch or push for it/, /do not turn Auto land back on yourself/, /mg stack set stack --auto-land on\) only when they say so/] })),
     ...(["user", "archive", "landed"] as const).map((reason): BlockerRow => ({ label: `switched off: ${reason}`, stack: offStack(reason), blocker: null })),
+    ...(["cancelled", "watcher"] as const).flatMap((reason): BlockerRow[] => {
+      const now = Date.parse("2026-01-01T00:12:00Z");
+      const live = (overrides: Partial<MergeQueueEntryDto> = {}) => bounce({ id: "live", state: "running", enqueuedAt: "2026-01-01T00:09:00Z",
+        claimedAt: "2026-01-01T00:11:00Z", bounceReason: null, bounceDetail: null, finishedAt: null, ...overrides });
+      const off = { now, stack: offStack(reason), repair: "auto_land_switched_off" } as const;
+      return [
+        ...(["queued", "running", "waiting"] as const).map((state): BlockerRow => ({
+          label: `switched off: ${reason}, back in the queue as ${state} (#12427)`, now, stack: offStack(reason), entries: [live({ state })], blocker: null })),
+        { label: `switched off: ${reason}, the cancel is pending`, ...off, entries: [live({ cancelRequestedAt: "2026-01-01T00:10:00Z" })] },
+        { label: `switched off: ${reason}, the entry is over`, ...off, entries: [live({ state: "cancelled", finishedAt: "2026-01-01T00:11:00Z" })] },
+        { label: `switched off: ${reason}, another stack is queued`, ...off, entries: [live({ stackId: "another" })] },
+      ];
+    }),
     { label: "armed again", stack: offStack("cancelled", { autoEnqueueWhenReady: true }), blocker: null },
     { label: "archived", stack: offStack("cancelled", { archivedAt: "2026-01-01T00:11:00Z" }), blocker: null },
     { label: "a live blocker comes before the switched-off attention", stack: offStack("cancelled", { layers: [layer({ ciStatus: "failure" })] }),
@@ -1889,6 +1916,28 @@ test("#8171: a restart carrying the time the reminder was shown stays quiet abou
   assert.equal(stackBlockers(pendingWait(), [], { ciPendingSeenAt: shown }, minutesAfterPending(89)).attention, null);
 });
 
+const NO_RUNNER = 'No runner has taken the check "Core CI" since 2026-12-27 18:02 UTC. It asks for a runner with these labels: self-hosted, small';
+const BUSY_RUNNER = 'The check "Core CI" has waited for a free runner since 2026-12-27 18:02 UTC. It asks for a runner with this label: small';
+
+test("#12374: a job that no runner takes is attention at 15 minutes, and its repair asks for no commit", () => {
+  const stuck = waiting("ci_pending", { since: PENDING_SINCE, detail: NO_RUNNER });
+  assert.equal(stackBlockers(stuck, [], {}, minutesAfterPending(14)).attention, null);
+  const result = stackBlockers(stuck, [], {}, minutesAfterPending(15));
+  assert.equal(result.attention?.blocker, `CI pending for 15m — ${NO_RUNNER}. Auto land will not queue it`);
+  assert.equal(result.repair?.kind, "ci_pending");
+  assert.match(JSON.stringify(result.repair), /No commit helps here: do not patch or push.*look at the runners with these labels/);
+  assert.ok(stackBlockerClockEdges(stuck, [], {}, minutesAfterPending(14)).includes(minutesAfterPending(15)));
+  const shown = { ciPendingSeenAt: new Date(minutesAfterPending(15)).toISOString() };
+  assert.equal(stackBlockers(stuck, [], shown, minutesAfterPending(59)).attention, null);
+  assert.notEqual(stackBlockers(stuck, [], shown, minutesAfterPending(60)).attention, null);
+});
+
+test("#12374: a job whose runners are only busy waits 45 minutes like any other check, and is named", () => {
+  const busy = waiting("ci_pending", { since: PENDING_SINCE, detail: BUSY_RUNNER });
+  assert.equal(stackBlockers(busy, [], {}, minutesAfterPending(44)).attention, null);
+  assert.equal(stackBlockers(busy, [], {}, minutesAfterPending(45)).attention?.blocker, `CI pending for 45m — ${BUSY_RUNNER}. Auto land will not queue it`);
+});
+
 test("#8171: the same pending wait is reminded again 45 minutes after it was shown", () => {
   const shown = new Date(minutesAfterPending(45)).toISOString();
   const again = stackBlockers(pendingWait(), [], { ciPendingSeenAt: shown }, minutesAfterPending(90));
@@ -1958,6 +2007,8 @@ test("every declared Auto land wait reason turns into attention when its escalat
     stackBlockers(waiting(reason, overrides, layers), [], {}, minutes * MINUTE).reason;
   const expected: Record<AutoLandWaitReasonOf<"now">, string> = {
     ci_failure: "ci_failed",
+    ci_billing_blocked: "ci_billing_blocked",
+    ci_needs_approval: "ci_needs_approval",
     members_remaining: "auto_land_members_remaining",
   };
   const reasons = Object.keys(AUTO_LAND_WAITS) as AutoLandWaitReason[];
@@ -1995,6 +2046,56 @@ test("every declared Auto land wait reason turns into attention when its escalat
     }
   }
   assert.deepEqual([at("some_new_token", 44), at("some_new_token", 46)], [null, "auto_land_waited"]);
+});
+
+test("checks that billing kept from starting ask a person at once, never for a patch, and stay quiet once shown", () => {
+  const red = redAt("unit");
+  const blocked = (layers = [red]) => waiting("ci_billing_blocked", {}, layers);
+  const first = stackBlockers(blocked(), [], {}, MINUTE);
+  assert.equal(first.reason, "ci_billing_blocked");
+  assert.equal(first.attention?.blocker, AUTO_LAND_WAITS.ci_billing_blocked.words);
+  const repair = first.repair!;
+  assert.equal(repair.kind, "auto_land_waiting");
+  assert.match(repair.steps, /do not patch or push for this.*Tell the human: the GitHub billing owner.*gh run rerun <run-id> --failed/);
+  assert.deepEqual(first.ciFailure, { headSha: HEAD, check: "unit", failures: 1, billing: true });
+
+  const seen = { ciFailureSeen: encodeCiFailureSeen({ ...first.ciFailure!, seenAt: new Date(MINUTE).toISOString() }) };
+  assert.equal(ciFailureSeenAfterRead(blocked(), seen.ciFailureSeen, 2 * MINUTE), seen.ciFailureSeen);
+  assert.equal(stackBlockers(blocked(), [], seen, 2 * MINUTE).attention, null);
+  assert.equal(stackBlockers(blocked([layer()]), [], seen, 2 * MINUTE).attention, null);
+  assert.equal(stackBlockers(blocked(), [], seen, 47 * MINUTE).reason, "ci_billing_blocked");
+
+  const olderHead = waiting("ci_billing_blocked", { headSha: OLDER }, [red]);
+  assert.equal(stackBlockers(olderHead, [], {}, MINUTE).reason, "ci_failed");
+  assert.equal(stackBlockers({ ...blocked(), autoEnqueueWhenReady: false }, [], {}, MINUTE).reason, "ci_failed");
+});
+
+test("a shown CI failure does not hide that billing is the cause, nor a shown billing block a real failure", () => {
+  const at = (reason: string, minute: number, ciFailureSeen: string | null = null, layers = [redAt("unit")], more: Partial<StackDto> = {}) => {
+    const read = stackBlockers({ ...waiting(reason, {}, layers), ...more }, [], { ciFailureSeen }, minute * MINUTE);
+    const token = read.ciFailure && encodeCiFailureSeen({ ...read.ciFailure, seenAt: new Date(minute * MINUTE).toISOString() });
+    return { reason: read.reason, token };
+  };
+  const failed = at("ci_pending", 1);
+  assert.equal(failed.reason, "ci_failed");
+  assert.equal(decodeCiFailureSeen(failed.token)!.billing, undefined);
+  assert.equal(at("ci_pending", 2, failed.token).reason, null);
+
+  const billing = at("ci_billing_blocked", 2, failed.token);
+  assert.equal(billing.reason, "ci_billing_blocked");
+  assert.equal(at("ci_billing_blocked", 2, failed.token, [layer()]).reason, "ci_billing_blocked");
+  assert.equal(decodeCiFailureSeen(billing.token)!.billing, true);
+  assert.equal(at("ci_billing_blocked", 3, billing.token).reason, null);
+  assert.equal(at("ci_pending", 3, billing.token, [layer()]).reason, null);
+
+  const real = at("ci_failure", 4, billing.token);
+  assert.equal(real.reason, "ci_failed");
+  assert.equal(at("ci_failure", 5, real.token).reason, null);
+  for (const more of [{ autoEnqueueWhenReady: false }, { autoLandWait: null }]) {
+    const unexplained = at("ci_billing_blocked", 4, billing.token, [redAt("unit")], more);
+    assert.equal(unexplained.reason, "ci_failed");
+    assert.equal(at("ci_billing_blocked", 5, unexplained.token, [redAt("unit")], more).reason, null);
+  }
 });
 
 const FACTS_NOW = Date.parse("2026-12-15T12:00:00Z");
@@ -2059,4 +2160,23 @@ test("#9866: findings Cyclone is due to take hold the other blockers on the PR f
     vortexReview: { ...done(HEAD), settled_at: factsAgo(5) } })]), [], {}, FACTS_NOW);
   assert.equal(draft.attention, null);
   assert.deepEqual([draft.held?.actAfter, draft.held?.waitingOn], ["agents_idle", ["cyclone"]]);
+});
+
+test("workflows that wait for an approval are named at once, with who has to press what", () => {
+  const green = layer({ ciStatus: "success" });
+  const armed = waiting("ci_needs_approval", { detail: "CI, Lint" }, [green]);
+  const { attention, repair } = stackBlockers(armed, [], {}, MINUTE);
+  assert.equal(attention?.blocker, AUTO_LAND_WAITS.ci_needs_approval.words);
+  assert.equal(repair?.kind, "auto_land_waiting");
+  assert.match(repair?.steps ?? "", /\(CI, Lint\).*write access.*"Approve workflows to run".*do not patch or push.*never approve the workflows yourself/);
+
+  const message = "GitHub waits for an approval before it runs 1 workflow on #42. No commit helps.";
+  const sent = bounce({
+    state: "bounced", bounceReason: "ci_failure", verifyHeadSha: HEAD, finishedAt: new Date(0).toISOString(),
+    bounceDetail: { kind: "ci_failure", message, headSha: HEAD, prNumber: green.prNumber },
+  });
+  const sentBack = stackBlockers({ ...armed, autoLandWait: null, autoEnqueueWhenReady: false }, [sent], {}, MINUTE);
+  assert.equal(sentBack.reason, "ci_needs_approval");
+  assert.equal(sentBack.attention?.blocker, message);
+  assert.match(sentBack.repair?.steps ?? "", /with Auto land off, it has to be queued again/);
 });

@@ -335,6 +335,12 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.98": [
     "MCP browsers share NVIDIA machines",
   ],
+  "0.3.99": [
+    "Queue waits say how long landing takes",
+  ],
+  "0.3.100": [
+    "MCP shows your NVIDIA browser queue",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

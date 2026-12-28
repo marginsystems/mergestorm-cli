@@ -448,7 +448,11 @@ export type CyclonePatchOffReason =
   | "account_auto_patch_off"
   | "cyclone_not_connected";
 
-export type VortexReviewOffReason = "stack_auto_review_off" | "repo_auto_review_off" | "account_auto_review_off";
+export type VortexReviewOffReason =
+  | "vortex_not_connected"
+  | "stack_auto_review_off"
+  | "repo_auto_review_off"
+  | "account_auto_review_off";
 
 export type CycloneConflictOffReason = "stack_auto_resolve_off" | "account_auto_resolve_off" | "cyclone_not_connected";
 
@@ -537,6 +541,7 @@ export type StackDto = {
    * repository setting, or the account. Absent while Auto review is on.
    */
   vortexReviewOff?: VortexReviewOffReason;
+  queueTakesUnreviewed?: true;
   autoLandIgnoredBots?: boolean;
   cycloneConflictOff?: CycloneConflictOffReason;
   cycloneCiOff?: CycloneCiOffReason;
@@ -599,6 +604,9 @@ export const BOUNCE_KIND_LABELS: Readonly<Record<MergeQueueBounceKind, string>> 
   vortex_review: "Vortex review",
 };
 
+const WORKFLOW_APPROVAL_WORDS = "GitHub waits for an approval before it runs";
+export const saysWorkflowApproval = (text: string | null | undefined): boolean => text?.startsWith(WORKFLOW_APPROVAL_WORDS) === true;
+
 export type AutoLandWaitEscalation = "now" | "ci_pending" | "ci_cancelled" | "vortex" | "attempts" | "ci_unreadable" | "aged";
 
 export type AutoLandWaitRow = { words: string; mover: StackVerdictMover; escalation: AutoLandWaitEscalation };
@@ -630,6 +638,7 @@ export const AUTO_LAND_WAITS = {
   ci_error: { words: "CI reported an error on this head", mover: "person", escalation: "aged" },
   ci_unknown: { words: "CI on this head is in a state Mergestorm cannot read", mover: "ci", escalation: "aged" },
   ci_missing: { words: "no CI run exists for this head", mover: "ci", escalation: "aged" },
+  ci_needs_approval: { words: `${WORKFLOW_APPROVAL_WORDS} the workflows of this pull request: somebody with write access has to press "Approve workflows to run" on it, and no commit helps`, mover: "person", escalation: "now" },
   ci_none: { words: "no CI check has reported on this head", mover: "ci", escalation: "aged" },
   ci_neutral: { words: "CI on this head finished without a passing check", mover: "ci", escalation: "aged" },
   cyclone_running: { words: "Mergestorm counts a Cyclone run as still open on this head (a lease or an unfinished Cyclone check)", mover: "cyclone", escalation: "aged" },
@@ -648,6 +657,7 @@ export const AUTO_LAND_WAITS = {
   seam_findings: { words: "the integration review of this layer on the stack branch left findings that a patch or a dismiss must clear", mover: "cyclone", escalation: "aged" },
   seam_failed: { words: "the integration review of this layer on the stack branch failed", mover: "person", escalation: "aged" },
   ci_failure: { words: "a check on this head failed", mover: "person", escalation: "now" },
+  ci_billing_blocked: { words: "GitHub did not start the checks on this head because of a billing problem: the GitHub billing owner has to check payments and the Actions spending limit, and then the failed checks have to run again", mover: "person", escalation: "now" },
   ci_pending: { words: "a check on this head has not finished", mover: "ci", escalation: "ci_pending" },
   ci_cancelled: { words: "a check on this head was cancelled and has not run again", mover: "person", escalation: "ci_cancelled" },
   vortex_not_green: { words: "this head has no approving Vortex review", mover: "vortex", escalation: "vortex" },
@@ -722,6 +732,7 @@ function bounceBatchWords(batch: MergeQueueBounceBatch | undefined): string {
 
 export function mergeQueueBounceLabel(entry: MergeQueueEntryDto): string {
   const detail = entry.bounceDetail;
+  if (detail?.message && saysWorkflowApproval(detail.message)) return detail.message;
   const kindLabel = detail ? BOUNCE_KIND_LABELS[detail.kind] : undefined;
   if (kindLabel) {
     const specifics =
@@ -808,6 +819,12 @@ export type MergeQueueRepoQueueDto = {
   progressAt: string | null;
 };
 
+export type MergeQueueLandingTimeDto = {
+  medianSeconds: number;
+  p90Seconds: number;
+  landings: number;
+};
+
 export type MergeQueueAloneDto = {
   kind: string;
   text: string;
@@ -828,7 +845,7 @@ export type MergeQueueEntryDto = {
   owner: string;
   repo: string;
   state: MergeQueueEntryState;
-  /** 1-based place among this user's live entries; `0` on bounced history rows (MQ-7). */
+  /** 1-based place in the queue of the entry's repository, `1` for every entry being tested or landed; `0` once it is finished. */
   position: number;
   waitReason: string | null;
   bounceReason: string | null;
@@ -850,6 +867,7 @@ export type MergeQueueEntryDto = {
   stewardess?: MergeQueueStewardessDto | null;
   aheadInRepo?: MergeQueueAheadDto | null;
   repoQueue?: MergeQueueRepoQueueDto | null;
+  landingTime?: MergeQueueLandingTimeDto | null;
   alone?: MergeQueueAloneDto | null;
   movedToFront?: boolean;
   pause?: MergeQueuePauseDto | null;

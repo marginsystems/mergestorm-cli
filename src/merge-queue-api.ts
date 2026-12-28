@@ -51,6 +51,7 @@ async function queueMutation(
     if (
       (refusal?.error === "conflict_unchanged" ||
         refusal?.error === "ci_failed" ||
+        refusal?.error === "ci_needs_approval" ||
         refusal?.error === "vortex_not_green") &&
       typeof refusal.message === "string"
     ) {
