@@ -16,8 +16,12 @@ import { CommandError, NO_BOX_RESULT_EXIT, REVIEW_EXIT, plainServerText } from "
 import { rejectOnAbort } from "../limited-fetch.js";
 
 export const RUN_USAGE = [
-  "mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer",
-  "  Sends the worktree as it is now, uncommitted changes included; ignored files stay here, and a secret file (.env, a private key) goes only as HEAD has it",
+  "mergestorm run [options] -- <command>  Run tests or builds on Mergestorm Cloud",
+  "  Linux requires an active paid plan or paid-plan trial and the owner's key. NVIDIA access is restricted.",
+  "  Linux uses 2 Surge minutes per billed minute (full uses 4). The initial hold is 20 or 40 Surge minutes.",
+  "  Setup counts. Queue time is free. Unused holds are released. See https://mergestorm.ai/docs#mergestorm-cloud",
+  "  Sends uncommitted changes. Git-ignored untracked files stay local. Tracked files can upload even when ignored.",
+  "  Recognized secret files use the HEAD version. Check the checkout and committed files for secrets first.",
   "  Prints the command's output as it arrives and exits with its exit code; one machine per worktree, kept warm between runs",
   "  [--size large|full|nvidia] 4 vCPU (default), 8 vCPU, or Windows with an NVIDIA L4 and 4 vCPU  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 1800)",
   "  [--setup <command>] replaces the automatic dependency install, [--no-setup] skips it",
@@ -340,7 +344,7 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
 }
 
 export function boxFailureText(error: unknown): string {
-  if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm machines are not available on this account yet.";
+  if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm Cloud requires an active paid plan or paid-plan trial and the account owner's key.";
   if (error instanceof BoxApiError && error.code === "nvidia_not_available") return "Machines with an NVIDIA card are not available on this account.";
   return error instanceof Error ? error.message : String(error);
 }

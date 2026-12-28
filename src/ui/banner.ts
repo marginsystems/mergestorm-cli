@@ -341,6 +341,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.100": [
     "MCP shows your NVIDIA browser queue",
   ],
+  "0.3.101": [
+    "Mergestorm Cloud builds and browsers",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

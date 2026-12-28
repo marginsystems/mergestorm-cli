@@ -107,7 +107,7 @@ test("an account without machines gets the same refusal as mergestorm run", asyn
   for (const args of [["list"], ["stop", "named"]]) {
     await assert.rejects(
       cmdBox(args, { loadConfig: async () => ({}), createApi: () => api, print: () => undefined }),
-      (error: unknown) => error instanceof CommandError && error.message === "Mergestorm machines are not available on this account yet.",
+      (error: unknown) => error instanceof CommandError && error.message === "Mergestorm Cloud requires an active paid plan or paid-plan trial and the account owner's key.",
     );
   }
 });

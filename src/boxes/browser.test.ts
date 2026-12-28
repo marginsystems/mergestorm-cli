@@ -30,6 +30,7 @@ async function fixture(t: TestContext) {
   const turns: { action: string; ticket: string; after?: string }[] = [];
   const state = {
     renderer: "Mesa", deny: false, code: 0, failStop: false, failClose: false, failImport: false,
+    preflight: { status: 200, body: { eligible: true } as unknown },
     archive: gzipSync("static build output"),
   };
   let next = 0;
@@ -42,6 +43,10 @@ async function fixture(t: TestContext) {
       : route === "browser/export" ? { folder: new URL(req.url!, "http://localhost").searchParams.get("folder") }
       : body.length && route !== "sync" ? JSON.parse(Buffer.concat(body).toString()) : {};
     const send = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (req.url === "/api/v1/boxes/nvidia-eligibility") {
+      requests.push({ box, route: `${req.method} eligibility`, input });
+      return send(state.preflight.body, state.preflight.status);
+    }
     if (req.url === "/api/v1/boxes/browser-queue") {
       turns.push({ action: input.action, ticket: input.ticket, after: requests.at(-1)?.route });
       if (input.action === "leave") return send({ left: true });
@@ -142,6 +147,25 @@ test("a GPU URL sends no worktree or commands and uses one reservation for every
   }
 });
 
+test("a GPU folder needs a positive eligibility response before any Linux request or queue entry", async t => {
+  const { cwd, client, state, requests, turns } = await fixture(t);
+  for (const [status, body, error] of [
+    [403, { error: "nvidia_not_available" }, /nvidia_not_available/],
+    [403, { error: "gpu_daily_limit" }, /gpu_daily_limit/],
+    [503, { error: "gpu_usage_unavailable" }, /gpu_usage_unavailable/],
+    [404, { error: "not_found" }, /not_found/],
+    [200, { eligible: "true" }, /Could not verify NVIDIA access/],
+    [200, { eligible: false }, /Could not verify NVIDIA access/],
+    [200, null, /Could not verify NVIDIA access/],
+  ] as const) {
+    state.preflight = { status, body };
+    const input = { cwd, folder: "dist", command: "npm run build", size: "nvidia" as const };
+    await assert.rejects(client.open(input, new AbortController().signal, () => {}), error);
+    assert.deepEqual(requests.splice(0).map(r => r.route), ["GET eligibility"]);
+    assert.deepEqual(turns, []);
+  }
+});
+
 test("a GPU folder builds on Linux and transfers the static archive after releasing the builder", async t => {
   const { cwd, client, requests, state, turns } = await fixture(t);
   state.renderer = "ANGLE (NVIDIA)";
@@ -149,6 +173,7 @@ test("a GPU folder builds on Linux and transfers the static archive after releas
     cwd, folder: "dist/build #1", size: "nvidia", command: "npm run build", setup: false,
   }, new AbortController().signal, () => {});
   await connection.close();
+  assert.equal(requests[0].route, "GET eligibility");
   assert.deepEqual(requests.filter(r => r.route === "").map(r => r.input.machine), ["linux", "nvidia"]);
   const [builder] = requests.filter(r => r.route === "sync");
   assert.notEqual(builder.box, connection.boxId);

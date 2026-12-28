@@ -130,6 +130,10 @@ export function createBrowserClient(cfg: Config): BrowserClient {
         throw new Error("NVIDIA build commands and setup scripts require a static folder. Omit them to open a URL.");
       }
       const { root, prefix } = await findWorktree(input.cwd, signal);
+      if (machine === "nvidia" && input.folder !== undefined) {
+        say("Checking NVIDIA access before building the preview");
+        await api.checkNvidiaEligibility(signal);
+      }
       const session = randomBytes(32).toString("hex");
       const shared = machine === "nvidia";
       say("Taking a worktree snapshot");

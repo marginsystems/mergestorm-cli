@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.100`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.101`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.100                                            │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.101                                            │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.100: MCP shows your NVIDIA browser queue           │
+│       ▀       New in v0.3.101: Mergestorm Cloud builds and browsers          │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -89,8 +89,8 @@ mergestorm account list [--json]  Saved accounts (up to 3), the active one marke
 mergestorm account use <name>   Make <name> the active account
 mergestorm account remove <name>  Log out of <name> and revoke its key
 mergestorm review [base] [head] Review git diff base...head (default: origin/HEAD or main or master)
-mergestorm run [options] -- <command>  Run a heavy command (tests, a build) on a Mergestorm machine instead of this computer (not open to customer accounts yet; see below)
-mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees (not open to customer accounts yet)
+mergestorm run [options] -- <command>  Run tests or builds on Mergestorm Cloud using Surge minutes
+mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees
 mergestorm box stop [<id>]      Stop this worktree's machine, or the one named
 mergestorm pr <owner/repo>#<n>  Fetch the latest Vortex PR review (`--start`, `--wait`, `--after-sha`, `--pass`, `--after-pass`)
 mergestorm status <job_id>      Fetch a review job (envelope; --json --wait --timeout)
@@ -299,7 +299,20 @@ In the interactive shell, Ctrl+C during the wait detaches (job keeps running) �
 
 ### `run` / `box`
 
-`mergestorm run -- <command>` runs a heavy command (tests, a build, a typecheck) on a Mergestorm machine, prints its output as it arrives and exits with its exit code. It is for coding agents whose commands would otherwise fill your computer. Mergestorm machines are not open to customer accounts yet, so on other accounts the command does not run and exits 75.
+`mergestorm run -- <command>` runs a command on Linux, streams the output to your terminal and returns the command's exit code. For a remote browser and interactive input, connect the [local MCP server](https://github.com/marginsystems/mergestorm-mcp#client-setup).
+
+[Mergestorm Cloud](https://mergestorm.ai/docs#mergestorm-cloud) is available with an active paid plan or paid-plan trial. Sign in with the account owner's key. A delegated team key or a minute pack alone does not unlock machines. NVIDIA access is restricted.
+
+Linux browsers and command machines share one limit per account.
+
+| Concurrent machines | Billing plan | API plan key |
+| --- | --- | --- |
+| 2 | Starter, Builder, Solo (legacy) | `starter`, `builder`, `solo` |
+| 4 | Team, Team (Legacy), Pro, Ultra | `scale`, `team`, `pro`, `maelstrom` |
+
+Linux uses the same Surge minutes as CI, included minutes first and purchased minutes second. The default machine (4 vCPUs) uses 2 Surge minutes per billed minute and initially holds 20. A full machine (8 vCPUs) uses 4 per billed minute and initially holds 40. The balance and spend cap need room for the hold. Unused minutes are released when the machine ends.
+
+Setup, builds, background work and time with a browser open count. Queue time is free. We round total usage up to whole minutes once per machine. For example, 3 minutes and 10 seconds on the default machine use 8 Surge minutes.
 
 ```bash
 mergestorm run -- npm test
@@ -310,12 +323,12 @@ mergestorm box list
 mergestorm box stop                                  # end this worktree's machines now
 ```
 
-- **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Ignored files are never sent. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
+- **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Git-ignored untracked files stay local. Tracked files can still upload even if an ignore rule matches them. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
 - **Where it runs.** Each worktree has its own box, which stays warm between runs, so installed dependencies and build output are still there. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
 - **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
 - **Waiting.** Each account has separate limits for assigned machines and queued requests. If the queue fills, `mergestorm run` retries automatically. The same `--wait` budget covers joining the queue and getting a machine. Use `--wait 0` for one immediate request or Ctrl-C to stop waiting.
 - **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
-- **A real graphics card.** `--size nvidia` runs the command on Windows with an NVIDIA L4 and 4 vCPU, to measure or look at WebGL and WebGPU pages. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
+- **Restricted GPU access.** `--size nvidia` runs the command on Windows with an NVIDIA L4 and 4 vCPU, to measure or look at WebGL and WebGPU pages. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
 - **Stopping.** The first Ctrl-C (or SIGTERM) requests a stop and keeps printing until the command ends. A second one requests a forced stop and exits without waiting for confirmation.
 - **`--json`** prints a summary (`box_id`, `exit_code`, `timed_out`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. `timed_out` is true only when the box reports a timeout. A command can also exit with 124 on its own. stdout stays the command's own.
 

@@ -180,6 +180,10 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   }
 
   return {
+    async checkNvidiaEligibility(signal: AbortSignal): Promise<void> {
+      const reply = await call<{ eligible: unknown }>("GET", `${ROUTE}/nvidia-eligibility`, signal);
+      if (reply?.eligible !== true) throw new Error("Could not verify NVIDIA access. No preview build started.");
+    },
     async browserQueue(signal?: AbortSignal): Promise<BrowserQueueStatus> {
       const reply = await call<{ queue: unknown }>("GET", BROWSER_QUEUE, signal);
       const queue = readBrowserQueue(reply?.queue);
