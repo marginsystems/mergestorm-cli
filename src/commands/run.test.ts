@@ -481,7 +481,7 @@ test("without a machine the command does not run anywhere and the exit is 75", a
   };
   const refused = start(box, root, command);
   assert.equal(await refused.done, 75);
-  assert.match(refused.text.err, /paid plan or paid-plan trial and the account owner's key[\s\S]*the command did not run/);
+  assert.match(refused.text.err, /paid plan, a paid-plan trial or a minute pack, and the account owner's key[\s\S]*the command did not run/);
 
   box.intercept = (_call, res) => {
     const message = "This account can have 2 Mergestorm machines at once, and every place is taken.";

@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.103`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.104`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.103                                            │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.104                                            │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.103: Idle machines stop after 2 minutes            │
+│       ▀       New in v0.3.104: $5 pack opens Linux machines                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -301,7 +301,7 @@ In the interactive shell, Ctrl+C during the wait detaches (job keeps running) �
 
 `mergestorm run -- <command>` runs a command on Linux, streams the output to your terminal and returns the command's exit code. For a remote browser and interactive input, connect the [local MCP server](https://github.com/marginsystems/mergestorm-mcp#client-setup).
 
-[Mergestorm Cloud](https://mergestorm.ai/docs#mergestorm-cloud) is available with an active paid plan or paid-plan trial. Sign in with the account owner's key. A delegated team key or a minute pack alone does not unlock machines. NVIDIA access is restricted.
+[Mergestorm Cloud](https://mergestorm.ai/docs#mergestorm-cloud) is available with an active paid plan, a paid-plan trial or a [minute pack](https://mergestorm.ai/billing) from $5 with no subscription. Sign in with the account owner's key. A delegated team key does not unlock machines. NVIDIA access is restricted.
 
 Linux browsers and command machines share one limit per account.
 

@@ -350,6 +350,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.103": [
     "Idle machines stop after 2 minutes",
   ],
+  "0.3.104": [
+    "$5 pack opens Linux machines",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

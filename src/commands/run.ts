@@ -17,7 +17,7 @@ import { rejectOnAbort } from "../limited-fetch.js";
 
 export const RUN_USAGE = [
   "mergestorm run [options] -- <command>  Run tests or builds on Mergestorm Cloud",
-  "  Linux requires an active paid plan or paid-plan trial and the owner's key. NVIDIA access is restricted.",
+  "  Linux requires an active paid plan, a paid-plan trial or a minute pack from $5, and the owner's key. NVIDIA access is restricted.",
   "  Linux uses 2 Surge minutes per billed minute (full uses 4). The initial hold is 20 or 40 Surge minutes.",
   "  Setup counts. Queue time is free. Unused holds are released. See https://mergestorm.ai/docs#mergestorm-cloud",
   "  Sends uncommitted changes. Git-ignored untracked files stay local. Tracked files can upload even when ignored.",
@@ -344,7 +344,7 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
 }
 
 export function boxFailureText(error: unknown): string {
-  if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm Cloud requires an active paid plan or paid-plan trial and the account owner's key.";
+  if (error instanceof BoxApiError && error.code === "boxes_not_available") return "Mergestorm Cloud requires an active paid plan, a paid-plan trial or a minute pack, and the account owner's key. Packs start at $5 with no subscription on https://mergestorm.ai/billing.";
   if (error instanceof BoxApiError && error.code === "nvidia_not_available") return "Machines with an NVIDIA card are not available on this account.";
   return error instanceof Error ? error.message : String(error);
 }
