@@ -36,7 +36,8 @@ mergestorm run --env API_TOKEN -- npm run test:integration
 
 - Call it from the folder where you would run the command. Quote the whole command when it holds `&&`, `|`, `>` or a variable.
 - A run waits up to 30 minutes for a machine when all of them are in use. Run it in the background when your host wakes you at the end, and go on with other work. When your host cannot do that, give the call your longest tool timeout and pass a `--wait` that is shorter than it.
-- The first run on a machine installs the dependencies itself. Later runs start in seconds.
+- The first run on a machine installs the dependencies itself. Put commands that belong together in one run, so they share that install.
+- When the work is done, stop the machine: `mergestorm box stop` in the worktree, or MCP `box_stop` with its `cwd`. This ends every run there, so skip it while another agent or session still uses this worktree. Fetch the files you need first. A Linux machine ends 2 minutes after its last use, so never leave one up for later.
 - Do not pipe its output outside the quotes (`| tail`): the pipe hides the exit code.
 - What the command writes stays on the machine. Pass `--fetch '<pattern>'` for files you or the user need here, such as `dist/**`, a coverage report or screenshots. `**` crosses folders.
 - The machine has no graphics card, so its frame rates say nothing about a real one. To test that a WebGL page works, make the code that launches Chromium add `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist` when `process.env.MERGESTORM_BOX === "1"`, which is about 3 times faster there. Keep that check in the launch code: a browser on the user's computer must not get these flags. If the page then has no WebGL, run it without them.

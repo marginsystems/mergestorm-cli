@@ -22,7 +22,7 @@ export const RUN_USAGE = [
   "  Setup counts. Queue time is free. Unused holds are released. See https://mergestorm.ai/docs#mergestorm-cloud",
   "  Sends uncommitted changes. Git-ignored untracked files stay local. Tracked files can upload even when ignored.",
   "  Recognized secret files use the HEAD version. Check the checkout and committed files for secrets first.",
-  "  Prints the command's output as it arrives and exits with its exit code; one machine per worktree, kept warm between runs",
+  "  Prints the command's output as it arrives and exits with its exit code; one machine per worktree. Stop it with mergestorm box stop when the work is done, unless another session still uses this worktree; it ends 2 minutes after its last use (6 for nvidia)",
   "  [--size large|full|nvidia] 4 vCPU (default), 8 vCPU, or Windows with an NVIDIA L4 and 4 vCPU  [--timeout <seconds>] (default 3600)  [--wait <seconds>] for a machine (default 1800)",
   "  [--setup <command>] replaces the automatic dependency install, [--no-setup] skips it",
   "  [--env NAME]… passes this variable's local value",
