@@ -83,11 +83,14 @@ async function blobId(file: string, size: number, idLength: number): Promise<str
 
 export type SnapshotFiles = Map<string, { executable: boolean; blob: string }>;
 
-export async function snapshotFiles(root: string, tree: string, signal?: AbortSignal): Promise<SnapshotFiles> {
+export async function snapshotFiles(root: string, tree: string, signal?: AbortSignal, objectDirectory?: string, patterns?: string[]): Promise<SnapshotFiles> {
   const files: SnapshotFiles = new Map();
-  for (const entry of splitNul(await runGit(["ls-tree", "-r", "-z", "--full-tree", tree], { cwd: root, signal }))) {
+  const matches = patterns?.map(patternMatcher);
+  const env = objectDirectory ? { ...process.env, GIT_OBJECT_DIRECTORY: objectDirectory } : process.env;
+  for (const entry of splitNul(await runGit(["ls-tree", "-r", "-z", "--full-tree", tree], { cwd: root, signal, env }))) {
     const [mode = "", , blob = ""] = entry.slice(0, entry.indexOf("\t")).split(" ");
-    files.set(entry.slice(entry.indexOf("\t") + 1), { executable: mode === "100755", blob });
+    const name = entry.slice(entry.indexOf("\t") + 1);
+    if (!matches || matches.some((match) => match(name))) files.set(name, { executable: mode === "100755", blob });
   }
   return files;
 }
@@ -151,7 +154,7 @@ export type FetchOptions = {
   api: BoxApi;
   boxId: string;
   root: string;
-  tree: string;
+  sent: SnapshotFiles;
   patterns: string[];
   keepLocal: ReadonlySet<string>;
   clock: Clock;
@@ -174,7 +177,7 @@ export async function fetchFiles(options: FetchOptions): Promise<FetchResult> {
     }
   }
   if (wanted.size === 0) return result;
-  const sent = await snapshotFiles(root, options.tree, signal);
+  const sent = options.sent;
   const queue = [...wanted.values()];
   const download = async () => {
     for (let file = queue.shift(); file; file = queue.shift()) {

@@ -129,7 +129,12 @@ test("a GPU URL sends no worktree or commands and uses one reservation for every
   const { cwd, client, requests, state } = await fixture(t);
   state.renderer = "ANGLE (NVIDIA)";
   const url = "https://game.example/";
-  const connection = await client.open({ cwd, url, size: "nvidia" }, new AbortController().signal, () => {});
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  await writeFile(join(cwd, "unsent.txt"), "local only");
+  const messages: string[] = [];
+  const connection = await client.open({ cwd, url, size: "nvidia" }, new AbortController().signal, message => messages.push(message));
+  assert.equal(connection.snapshot, head);
+  assert.ok(!messages.includes("Taking a worktree snapshot"));
   assert.equal(connection.shared, true);
   await connection.capture([{ type: "press", key: "w" }], "input-0001");
   await connection.close();

@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, realpath, rm, stat, utimes } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gitText, runGit, splitNul } from "./git-run.js";
@@ -13,6 +13,9 @@ export type Snapshot = {
   head: string;
   commit: string;
   tree: string;
+  objectDirectory: string;
+  changedBlobs: string[];
+  dispose: () => Promise<void>;
   withheld: WithheldSecret[];
   submodules: string[];
   lfsFiles: string[];
@@ -49,7 +52,7 @@ async function headCommit(root: string, signal?: AbortSignal): Promise<string> {
   }
 }
 
-async function copyIndexKeepingItsAge(root: string, copy: string, signal?: AbortSignal): Promise<void> {
+async function copyIndexKeepingItsAge(root: string, copy: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
   const source = path.resolve(root, await gitText(["rev-parse", "--git-path", "index"], { cwd: root, signal }));
   try {
     const { mtimeMs } = await stat(source);
@@ -58,31 +61,38 @@ async function copyIndexKeepingItsAge(root: string, copy: string, signal?: Abort
     await utimes(copy, wholeSecond, wholeSecond);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    await runGit(["read-tree", "HEAD"], { cwd: root, signal, env: { ...process.env, GIT_INDEX_FILE: copy } });
+    await runGit(["read-tree", "HEAD"], { cwd: root, signal, env });
   }
 }
 
-type IndexChange = { path: string; status: string; headMode: string; headBlob: string };
+type IndexChange = { path: string; status: string; headMode: string; headBlob: string; mode: string; blob: string };
 
 function parseRawDiff(output: Buffer): IndexChange[] {
   const fields = output.toString("latin1").split("\0").filter(Boolean);
   const changes: IndexChange[] = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [headMode = "", , headBlob = "", , status = ""] = fields[i]!.slice(1).split(" ");
-    changes.push({ path: fields[i + 1]!, status, headMode, headBlob });
+    const [headMode = "", mode = "", headBlob = "", blob = "", status = ""] = fields[i]!.slice(1).split(" ");
+    changes.push({ path: fields[i + 1]!, status, headMode, headBlob, mode, blob });
   }
   return changes;
 }
 
-async function keepSecretsAtHead(root: string, head: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<WithheldSecret[]> {
+async function prepareChanges(root: string, head: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Pick<Snapshot, "withheld" | "changedBlobs">> {
   const diff = await runGit(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", head], { cwd: root, env, signal });
-  const secrets = parseRawDiff(diff).filter((change) => change.status !== "D" && looksLikeSecretFile(change.path));
-  if (secrets.length === 0) return [];
+  const secrets: IndexChange[] = [];
+  const changedBlobs: string[] = [];
+  for (const change of parseRawDiff(diff)) {
+    if (change.status === "D") continue;
+    if (looksLikeSecretFile(change.path)) secrets.push(change);
+    else if (change.mode !== SUBMODULE_MODE && change.headBlob !== change.blob) changedBlobs.push(change.blob);
+  }
+  if (secrets.length === 0) return { withheld: [], changedBlobs };
   const entries = secrets.map((change) =>
     change.status === "A" ? `0 ${"0".repeat(change.headBlob.length)}\t${change.path}\0` : `${change.headMode} ${change.headBlob}\t${change.path}\0`,
   );
   await runGit(["update-index", "-z", "--index-info"], { cwd: root, env, signal, input: Buffer.from(entries.join(""), "latin1") });
-  return secrets.map((change) => ({ path: Buffer.from(change.path, "latin1").toString("utf8"), reason: change.status === "A" ? "left_out" : "head_version" }));
+  const withheld: WithheldSecret[] = secrets.map((change) => ({ path: Buffer.from(change.path, "latin1").toString("utf8"), reason: change.status === "A" ? "left_out" : "head_version" }));
+  return { withheld, changedBlobs };
 }
 
 async function submodulePaths(root: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string[]> {
@@ -92,13 +102,24 @@ async function submodulePaths(root: string, env: NodeJS.ProcessEnv, signal?: Abo
 
 export async function takeSnapshot(root: string, signal?: AbortSignal): Promise<Snapshot> {
   const head = await headCommit(root, signal);
-  const scratch = await mkdtemp(path.join(tmpdir(), "mergestorm-run-"));
+  const original = path.resolve(root, await gitText(["rev-parse", "--git-path", "objects"], { cwd: root, signal }));
+  const temp = await realpath(tmpdir());
+  const relative = path.relative(await realpath(root), temp);
+  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)) {
+    throw new Error("Choose a temporary directory outside the worktree before taking a snapshot.");
+  }
+  const scratch = await mkdtemp(path.join(temp, "mergestorm-run-"));
+  let removal: Promise<void> | undefined;
+  const dispose = () => removal ??= rm(scratch, { recursive: true, force: true, maxRetries: 3 });
   try {
+    const objectDirectory = path.join(scratch, "objects");
+    await mkdir(path.join(objectDirectory, "info"), { recursive: true });
+    await writeFile(path.join(objectDirectory, "info", "alternates"), JSON.stringify(original) + "\n");
     const index = path.join(scratch, "index");
-    await copyIndexKeepingItsAge(root, index, signal);
-    const env = { ...process.env, GIT_INDEX_FILE: index };
+    const env = { ...process.env, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: objectDirectory };
+    await copyIndexKeepingItsAge(root, index, env, signal);
     await runGit(["-c", "advice.addEmbeddedRepo=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "add", "-A"], { cwd: root, env, signal });
-    const withheld = await keepSecretsAtHead(root, head, env, signal);
+    const { withheld, changedBlobs } = await prepareChanges(root, head, env, signal);
     const submodules = await submodulePaths(root, env, signal);
     const lfsFiles = splitNul(await runGit(["ls-files", "-z", "--", ":(attr:filter=lfs)"], { cwd: root, env, signal }));
     const tree = await gitText(["write-tree"], { cwd: root, env, signal });
@@ -107,8 +128,9 @@ export async function takeSnapshot(root: string, signal?: AbortSignal): Promise<
       env: { ...env, ...SNAPSHOT_IDENTITY },
       signal,
     });
-    return { root, head, commit, tree, withheld, submodules, lfsFiles };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+    return { root, head, commit, tree, objectDirectory, changedBlobs, dispose, withheld, submodules, lfsFiles };
+  } catch (error) {
+    await dispose();
+    throw error;
   }
 }

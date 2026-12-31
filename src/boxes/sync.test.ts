@@ -16,6 +16,9 @@ import { syncSource } from "./sync.js";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+const home = mkdtempSync(path.join(tmpdir(), "mg-sync-home-"));
+process.env.MERGESTORM_HOME = home;
+process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 
 async function twoSnapshots(t: TestContext): Promise<[Snapshot, Snapshot]> {
   const root = mkdtempSync(path.join(tmpdir(), "mg-sync-"));
@@ -26,8 +29,11 @@ async function twoSnapshots(t: TestContext): Promise<[Snapshot, Snapshot]> {
   git("add", "-A");
   git("commit", "-qm", "first");
   const first = await takeSnapshot(root);
+  await first.dispose();
   writeFileSync(path.join(root, "b.txt"), "b");
-  return [first, await takeSnapshot(root)];
+  const second = await takeSnapshot(root);
+  t.after(() => second.dispose());
+  return [first, second];
 }
 
 function objectCount(pack: Buffer): number {
@@ -75,6 +81,32 @@ test("a box that lacks objects gets one full pack, and says so twice only once",
   assert.deepEqual(twice.packs, [null, 6]);
 });
 
+test("a warm upload skips identical untracked media after cleanup and recovers if the box lost it", async (t) => {
+  const [{ root }] = await twoSnapshots(t);
+  writeFileSync(path.join(root, "b.txt"), randomBytes(1_100_000));
+  const first = await takeSnapshot(root);
+  t.after(() => first.dispose());
+  assert.ok((await setup([]).sync(first)) > 1_000_000);
+  await first.dispose();
+  writeFileSync(path.join(root, "script.js"), "updated");
+  const next = await takeSnapshot(root);
+  t.after(() => next.dispose());
+  const state = [{ commit: first.commit, tree: first.tree }];
+  const warm = setup(state);
+  assert.ok((await warm.sync(next)) < 10_000);
+  assert.deepEqual(warm.packs, [4]);
+  const stale = setup(state);
+  assert.ok((await stale.sync(next)) > 1_000_000);
+  assert.deepEqual(stale.packs, [5]);
++  writeFileSync(path.join(root, "script.js"), "updated again");
+  const last = await takeSnapshot(root);
+  t.after(() => last.dispose());
+  const missing = new BoxApiError("missing", { status: 409, missingObjects: true });
+  const recover = setup([{ commit: next.commit, tree: next.tree }], [missing]);
+  await recover.sync(last);
+  assert.deepEqual(recover.packs, [4, 7]);
+});
+
 test("a pack lost on the way is made and sent again", async (t) => {
   const [, second] = await twoSnapshots(t);
   const { packs, sync } = setup([], [new BoxApiError("lost", { status: 0 })]);
@@ -86,6 +118,7 @@ test("a real upload that the server refuses before reading it leaves no git proc
   const [{ root }] = await twoSnapshots(t);
   writeFileSync(path.join(root, "noise.bin"), randomBytes(12_000_000));
   const source = await takeSnapshot(root);
+  t.after(() => source.dispose());
   const server = createServer((req, res) => {
     if (req.method === "POST") res.writeHead(400, { "content-type": "application/json" }).end('{"error":"refused"}');
     else res.writeHead(200, { "content-type": "application/json" }).end('{"snapshots":[],"runs":[]}');

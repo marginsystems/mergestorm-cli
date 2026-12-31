@@ -11,6 +11,7 @@ import { acquirePreview, stagePreview } from "./browser-pool.js";
 import type { BrowserProgress, BrowserQueueStatus } from "./browser-queue.js";
 import { exitCodeOf, followRun } from "./follow-run.js";
 import { getBox } from "./get-box.js";
+import { gitText } from "./git-run.js";
 import { systemClock, withRetry } from "./retry.js";
 import { findWorktree, takeSnapshot } from "./snapshot.js";
 import { syncSource } from "./sync.js";
@@ -136,40 +137,49 @@ export function createBrowserClient(cfg: Config): BrowserClient {
       }
       const session = randomBytes(32).toString("hex");
       const shared = machine === "nvidia";
-      say("Taking a worktree snapshot");
-      const source = await takeSnapshot(root, signal);
       const clock = systemClock;
       let dedicated: string | undefined;
       let pooled: string | undefined;
       let archive: FileHandle | undefined;
       const folder = input.folder === undefined ? undefined : posix.join(prefix, input.folder);
       const linux = async () => {
-        say(shared ? "Requesting a private Linux preview builder" : "Requesting a private browser machine");
-        const key = await boxKey(root, "linux");
-        const workspace = {
-          workspace_key: createHash("sha256").update(`${key}\nbrowser\n${randomUUID()}`).digest("hex"),
-          label: `browser · ${await workspaceLabel(root)}`.slice(0, 200),
-          size: slots, machine: "linux" as const,
-        };
-        const box = await getBox({ api, clock, signal, workspace, waitSeconds: 1800, say, onBox: (box) => { dedicated = box.id; } });
-        const boxId = box.id;
-        say("Sending the snapshot to Linux");
-        await syncSource({ api, boxId, source, clock, signal, say });
+        say("Taking a worktree snapshot");
+        const source = await takeSnapshot(root, signal);
+        let boxId: string;
+        try {
+          say(shared ? "Requesting a private Linux preview builder" : "Requesting a private browser machine");
+          const key = await boxKey(root, "linux");
+          const workspace = {
+            workspace_key: createHash("sha256").update(`${key}\nbrowser\n${randomUUID()}`).digest("hex"),
+            label: `browser · ${await workspaceLabel(root)}`.slice(0, 200),
+            size: slots, machine: "linux" as const,
+          };
+          const box = await getBox({ api, clock, signal, workspace, waitSeconds: 1800, say, onBox: (box) => { dedicated = box.id; } });
+          boxId = box.id;
+          say("Sending the snapshot to Linux");
+          await syncSource({ api, boxId, source, clock, signal, say });
+        } finally {
+          await source.dispose();
+        }
         if (input.command || typeof input.setup === "string") {
           say("Preparing the preview on the machine");
           await prepare(api, boxId, signal, prefix, input.command ?? "true", input.setup ?? null);
         }
-        return boxId;
+        return { boxId, snapshot: source.commit };
       };
       try {
         let boxId: string;
+        let snapshot: string;
         if (shared) {
           if (folder !== undefined) {
             const builder = await linux();
+            snapshot = builder.snapshot;
             say("Collecting the static preview");
-            archive = await stagePreview(api, builder, folder, signal);
-            await release(api, builder);
+            archive = await stagePreview(api, builder.boxId, folder, signal);
+            await release(api, builder.boxId);
             dedicated = undefined;
+          } else {
+            snapshot = await gitText(["rev-parse", "--verify", "HEAD^{commit}"], { cwd: root, signal });
           }
           say("Reserving an isolated NVIDIA browser");
           boxId = await acquirePreview(api, session, signal, say, id => { pooled = id; });
@@ -185,7 +195,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
             }
           }
         } else {
-          boxId = await linux();
+          ({ boxId, snapshot } = await linux());
           say("Installing Chromium on the Linux machine");
           await prepare(api, boxId, signal, "", INSTALL, false);
         }
@@ -198,7 +208,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
         signal.throwIfAborted();
         if (shared && !/\bnvidia\b/i.test(frame.renderer ?? "")) throw new Error("Chrome did not confirm NVIDIA rendering");
         return {
-          boxId, shared, snapshot: source.commit, frame,
+          boxId, shared, snapshot, frame,
           capture: (actions, operationId, signal) => frameFrom(cfg, boxId, shared ? "shared/capture" : "capture", { session, actions, operation_id: operationId }, signal),
           close: () => release(api, boxId, shared ? session : undefined),
         };

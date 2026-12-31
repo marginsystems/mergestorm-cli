@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
 import { BoxApiError, createBoxApi, type BoxApi, type BoxMachine, type BoxSlots, type SetupChoice } from "../boxes/box-api.js";
-import { fetchFiles } from "../boxes/fetch-files.js";
+import { fetchFiles, snapshotFiles, type SnapshotFiles } from "../boxes/fetch-files.js";
 import { patternFromRoot } from "../boxes/file-pattern.js";
 import { OutputClosedError, exitCodeOf, followRun, runTimedOut } from "../boxes/follow-run.js";
 import { getBox } from "../boxes/get-box.js";
@@ -118,6 +118,7 @@ export function parseRunArgs(args: string[]): ParsedRunArgs {
 
 export type RunProgress = {
   boxId: string | null;
+  releaseSnapshot?: () => Promise<void>;
   started: boolean;
   starting: Promise<unknown>;
   commandExit: number | null;
@@ -306,11 +307,11 @@ async function endReasonAfter(exitCode: number, session: Session, boxId: string)
   return box?.end_reason || null;
 }
 
-async function bringFilesBack(session: Session, boxId: string, snapshot: Snapshot, patterns: string[]): Promise<boolean> {
+async function bringFilesBack(session: Session, boxId: string, snapshot: Snapshot, patterns: string[], sent: SnapshotFiles): Promise<boolean> {
   const { api, clock, interrupts, say } = session;
   const keepLocal = new Set(snapshot.withheld.map((secret) => secret.path));
   try {
-    const result = await fetchFiles({ api, boxId, root: snapshot.root, tree: snapshot.tree, patterns, keepLocal, clock, signal: interrupts.signal });
+    const result = await fetchFiles({ api, boxId, root: snapshot.root, sent, patterns, keepLocal, clock, signal: interrupts.signal });
     for (const pattern of result.emptyPatterns) say(`no file in the box matches ${pattern}${/[*?]/.test(pattern) ? "" : ` (for a folder: ${pattern}/**)`}`);
     if (result.keptSecrets.length) say(`kept your own ${someOf(result.keptSecrets)}`);
     if (result.written) say(`brought back ${result.written} ${result.written === 1 ? "file" : "files"}`);
@@ -329,13 +330,25 @@ async function execute(session: Session, cwd: string, env: NodeJS.ProcessEnv): P
   const values = localValues(parsed.env, env);
   const worktree = await findWorktree(cwd, interrupts.beforeRunSignal);
   const patterns = rootPatterns(parsed.fetch, worktree.prefix);
-  const snapshot = await timed(clock, (taken) => (progress.syncingSeconds += taken), () => takeSnapshot(worktree.root, interrupts.beforeRunSignal));
-  warnAboutSnapshot(snapshot, say);
-  const boxId = await prepareBox(session, snapshot);
+  interrupts.beforeRunSignal.throwIfAborted();
+  const pending = timed(clock, (taken) => (progress.syncingSeconds += taken), () => takeSnapshot(worktree.root, interrupts.beforeRunSignal));
+  progress.releaseSnapshot = () => pending.then((source) => source.dispose(), () => {});
+  let snapshot: Snapshot;
+  let boxId: string;
+  let sent: SnapshotFiles | undefined;
+  try {
+    snapshot = await pending;
+    warnAboutSnapshot(snapshot, say);
+    boxId = await prepareBox(session, snapshot);
+    if (patterns.length) sent = await snapshotFiles(snapshot.root, snapshot.tree, interrupts.beforeRunSignal, snapshot.objectDirectory, patterns);
+  } finally {
+    await progress.releaseSnapshot();
+    delete progress.releaseSnapshot;
+  }
   const exitCode = await timed(clock, (taken) => (progress.runningSeconds += taken), () => runInBox(session, boxId, { cwd: worktree.prefix, env: values }));
   const endReason = await endReasonAfter(exitCode, session, boxId);
   if (endReason === null) progress.commandExit = exitCode;
-  const everyFileCameBack = patterns.length === 0 || (await bringFilesBack(session, boxId, snapshot, patterns));
+  const everyFileCameBack = !sent || (await bringFilesBack(session, boxId, snapshot, patterns, sent));
   if (endReason !== null) throw new BoxEndedDuringRunError(endReason);
   if (everyFileCameBack || exitCode !== 0) return exitCode;
   if (interrupts.first) return SIGNAL_EXIT[interrupts.first];
@@ -414,6 +427,7 @@ async function killNow(session: Session): Promise<void> {
     await within(clock, KILL_WAIT_MS, progress.starting.then(() => api.stopRun(boxId, operationId, "SIGKILL")));
   }
   interrupts.abandon();
+  await progress.releaseSnapshot?.().catch((error) => session.say(boxFailureText(error)));
 }
 
 export async function runOnBox(options: RunOptions, deps: RunOnBoxDeps): Promise<RunOnBoxResult> {
@@ -471,6 +485,7 @@ export async function cmdRun(args: string[], deps: RunDeps = {}): Promise<void> 
   const progress = newRunProgress();
   const say = (line: string) => void stderr.write(`mergestorm: ${plainServerText(line)}\n`);
   const drained = () => {
+    void progress.releaseSnapshot?.().catch((error) => say(boxFailureText(error)));
     sayUnfinished(progress, say);
     if (parsed.json) stderr.write(`${summaryLine(progress, NO_BOX_RESULT_EXIT)}\n`);
     process.exitCode = NO_BOX_RESULT_EXIT;

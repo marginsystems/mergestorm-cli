@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { BoxApiError, type BoxApi, type BoxFile } from "./box-api.js";
-import { fetchFiles, refusalReason, writeFetchedFile } from "./fetch-files.js";
+import { fetchFiles, refusalReason, snapshotFiles, writeFetchedFile } from "./fetch-files.js";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
@@ -32,7 +32,7 @@ function setup(t: TestContext, files: Record<string, string | Error>, listed?: B
   } as unknown as BoxApi;
   let time = 0;
   const clock = { now: () => time, sleep: async (ms: number) => void (time += ms) };
-  const fetch = (patterns: string[], keepLocal: string[] = []) => fetchFiles({ api, boxId: "b", root, tree: "HEAD^{tree}", patterns, keepLocal: new Set(keepLocal), clock });
+  const fetch = async (patterns: string[], keepLocal: string[] = []) => fetchFiles({ api, boxId: "b", root, sent: await snapshotFiles(root, "HEAD^{tree}"), patterns, keepLocal: new Set(keepLocal), clock });
   return { base, root, asked, fetch };
 }
 

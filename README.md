@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.105`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.106`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.105                                            │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.106                                            │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.105: Safer review and Cloud skills                 │
+│       ▀       New in v0.3.106: Cloud uploads free snapshot space             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -323,7 +323,8 @@ mergestorm box list
 mergestorm box stop                                  # end this worktree's machines now
 ```
 
-- **What is sent.** The worktree as it is now, with uncommitted and untracked files, as a git snapshot. Your files and your index are not touched. Git-ignored untracked files stay local. Tracked files can still upload even if an ignore rule matches them. A file that looks like a secret (`.env`, `.env.*` other than an example, a private key such as `*.pem`, `*.key` or `id_ed25519`) goes only as `HEAD` has it: a new one stays here, and a local edit is never sent. stderr names each one. Git LFS content and submodules are not sent. The next run sends only what changed.
+- **What is sent.** Mergestorm sends a Git snapshot of your worktree, including uncommitted changes and untracked files. Your files and Git index stay untouched. Git-ignored untracked files stay local. Tracked files can still upload even if an ignore rule matches them. For files that look like secrets (`.env`, `.env.*` other than an example, or a private key such as `*.pem`, `*.key` or `id_ed25519`), Mergestorm sends only the version in `HEAD`. New secret files and local edits to them stay on your machine. stderr names each one. Git LFS content and submodules are not sent.
+- **Local disk space.** Each run or browser preview stores new snapshot objects in a temporary directory and removes it after sync. Large uploads still need free space while they run. A later upload to the same machine can use a bounded local list of Git object IDs to skip content the machine already has. If the machine reports missing objects, Mergestorm retries with a full upload.
 - **Where it runs.** Each worktree has its own box. A run that follows within 2 minutes (6 on `nvidia`) finds the installed dependencies and build output still there. After that the box ends, so put related commands in one run, and end it yourself with `mergestorm box stop` when the work is done, unless another session still uses this worktree. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
 - **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
 - **Waiting.** Each account has separate limits for assigned machines and queued requests. If the queue fills, `mergestorm run` retries automatically. The same `--wait` budget covers joining the queue and getting a machine. Use `--wait 0` for one immediate request or Ctrl-C to stop waiting.

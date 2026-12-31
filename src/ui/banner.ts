@@ -356,6 +356,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.105": [
     "Safer review and Cloud skills",
   ],
+  "0.3.106": [
+    "Cloud uploads free snapshot space",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

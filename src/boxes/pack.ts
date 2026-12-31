@@ -5,29 +5,40 @@ import type { BoxSnapshot } from "./box-api.js";
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-export type PackSource = { root: string; commit: string; head: string };
+export type PackSource = { root: string; commit: string; head: string; objectDirectory: string; changedBlobs: string[] };
 
-export async function snapshotsKnownHere(root: string, snapshots: BoxSnapshot[], signal?: AbortSignal): Promise<string[]> {
-  const commits = [...new Set(snapshots.map((snapshot) => snapshot.commit).filter((commit) => COMMIT_ID.test(commit)))];
-  if (commits.length === 0) return [];
-  const input = commits.map((commit) => `${commit}^{tree}\n`).join("");
-  const answers = (await runGit(["cat-file", "--batch-check=%(objecttype)"], { cwd: root, signal, input })).toString("utf8").split("\n");
-  return commits.filter((_, i) => answers[i] === "tree");
+function packGit(source: PackSource) {
+  return { cwd: source.root, env: { ...process.env, GIT_OBJECT_DIRECTORY: source.objectDirectory } };
 }
 
-export async function objectsToSend(source: PackSource, have: string[], signal?: AbortSignal): Promise<Buffer> {
+export async function snapshotsKnownHere(source: PackSource, snapshots: BoxSnapshot[], signal?: AbortSignal): Promise<string[]> {
+  const previous = snapshots.filter(({ commit }) => COMMIT_ID.test(commit));
+  if (!previous.length) return [];
+  const trees = [...new Set(previous.map(({ tree }) => tree).filter((tree) => COMMIT_ID.test(tree)))];
+  if (trees.length === 0) return [];
+  const input = trees.join("\n") + "\n";
+  const { cwd, env } = packGit(source);
+  const answers = await runGit(["cat-file", "--batch-check=%(objecttype)"], { cwd, env: { ...env, GIT_NO_LAZY_FETCH: "1" }, signal, input });
+  const types = answers.toString("utf8").split("\n");
+  return trees.filter((_, i) => types[i] === "tree");
+}
+
+export async function objectsToSend(source: PackSource, have: string[], signal?: AbortSignal, knownBlobs?: ReadonlySet<string>): Promise<Buffer> {
   const wanted = [`${source.commit}^{tree}`, `${source.head}^{tree}`, ...have.map((commit) => `^${commit}^{tree}`)];
-  const objects = await runGit(["rev-list", "--objects", "--stdin"], { cwd: source.root, signal, input: `${wanted.join("\n")}\n` });
-  return Buffer.concat([Buffer.from(`${source.commit}\n${source.head}\n`), objects]);
+  const objects = await runGit(["rev-list", "--objects", "--stdin"], { ...packGit(source), signal, input: `${wanted.join("\n")}\n` });
+  const header = Buffer.from(`${source.commit}\n${source.head}\n`);
+  if (!knownBlobs?.size) return Buffer.concat([header, objects]);
+  const missing = objects.toString("latin1").split("\n").filter((line) => !knownBlobs.has(line.slice(0, source.head.length)));
+  return Buffer.concat([header, Buffer.from(missing.join("\n"), "latin1")]);
 }
 
-export async function estimatedPackBytes(root: string, objects: Buffer, signal?: AbortSignal): Promise<number> {
+export async function estimatedPackBytes(source: PackSource, objects: Buffer, signal?: AbortSignal): Promise<number> {
   const ids = objects
     .toString("latin1")
     .split("\n")
     .map((line) => line.split(" ", 1)[0])
     .join("\n");
-  const sizes = await runGit(["cat-file", "--batch-check=%(objectsize:disk)"], { cwd: root, signal, input: ids });
+  const sizes = await runGit(["cat-file", "--batch-check=%(objectsize:disk)"], { ...packGit(source), signal, input: ids });
   return sizes
     .toString("latin1")
     .split("\n")
@@ -41,7 +52,7 @@ export class PackStream {
   private closed = false;
 
   constructor(
-    private readonly root: string,
+    private readonly source: PackSource,
     private readonly objects: Buffer,
   ) {}
 
@@ -53,7 +64,7 @@ export class PackStream {
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
     if (this.closed) return;
-    const child = spawn("git", ["pack-objects", "--stdout", "--delta-base-offset", "-q"], { cwd: this.root, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const child = spawn("git", ["pack-objects", "--stdout", "--delta-base-offset", "-q"], { ...packGit(this.source), stdio: ["pipe", "pipe", "pipe"], detached: true });
     this.git = child;
     const errors: Buffer[] = [];
     let spawnError: Error | null = null;

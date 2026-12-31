@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -266,6 +266,10 @@ test("a run sends the worktree, prints both streams and exits with the command's
   assert.match(run.text.err, /mergestorm: \.env looks like a secret and differs from HEAD/);
   assert.match(run.text.err, /mergestorm: server\.key looks like a secret and is not in HEAD, so it was not sent/);
   assert.equal(git(root, ["status", "--porcelain"]), status);
+  for (const file of ["app/a.txt", "app/new.txt", ".env", "server.key"]) {
+    const object = git(root, ["hash-object", file]).trim();
+    assert.notEqual(spawnSync("git", ["cat-file", "-e", object], { cwd: root }).status, 0, file);
+  }
   for (const secret of [".env", "server.key"]) {
     const blob = git(root, ["hash-object", secret]).trim();
     assert.equal(spawnSync("git", ["cat-file", "-e", blob], { cwd: box.source }).status === 0, false, secret);
@@ -707,7 +711,7 @@ test("the installed command passes on a real Ctrl-C and exits with the command's
   assert.equal(err, "");
 });
 
-function runThatNeverHearsBack(root: string, api: string, flags: string[] = []) {
+function runThatNeverHearsBack(root: string, api: string, flags: string[] = [], temp = tmpdir()) {
   const script = `
     import { cmdRun } from ${JSON.stringify(new URL("./run.ts", import.meta.url).href)};
     const never = () => new Promise(() => {});
@@ -717,8 +721,23 @@ function runThatNeverHearsBack(root: string, api: string, flags: string[] = []) 
       process.exitCode = error.exitCode ?? 1;
     });
   `;
-  return spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script], { cwd: root, encoding: "utf8" });
+  return spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script], { cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: temp } });
 }
+
+test("forced exit and a stalled request release the pending snapshot without waiting for the server", (t) => {
+  const root = worktree(t, { "a.txt": "a" });
+  writeFileSync(path.join(root, "local.txt"), "unsent content");
+  const temp = mkdtempSync(path.join(tmpdir(), "mg-shutdown-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  for (const [request, code] of [
+    ["never", 75],
+    ['() => { process.emit("SIGINT"); process.emit("SIGINT"); return never(); }', 130],
+  ] as const) {
+    const result = runThatNeverHearsBack(root, `request: ${request}`, [], temp);
+    assert.equal(result.status, code, result.stderr);
+    assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("mergestorm-run-")), []);
+  }
+});
 
 test("a run whose process has nothing left to wait for exits with 75, never 0", (t) => {
   const root = worktree(t, { "a.txt": "a" });
