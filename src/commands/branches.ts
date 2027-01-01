@@ -2,11 +2,11 @@ import { stdin as input, stdout as output } from "node:process";
 import { listThreads, type ThreadListItem } from "../api.js";
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
-import { git } from "../git.js";
 import { ansi } from "../ui/ansi.js";
 import { present } from "../ui/present.js";
 import { selectFromList } from "../ui/select.js";
 import { buildChainHelpLines, cmdThread, relativeWhen } from "./jobs.js";
+import { reviewThread } from "./review-client.js";
 import { showLinePanel } from "../ui/line-tabs.js";
 
 /** One-line label for a branch/thread row (also used by tests). */
@@ -103,8 +103,7 @@ export async function cmdChain(
 
   if (!slug) {
     try {
-      const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]).trim() || "local";
-      slug = `local/${branch}`.replace(/[^a-zA-Z0-9._/-]/g, "-").slice(0, 120);
+      slug = reviewThread().thread;
     } catch {
       if (asJson || !process.stdin.isTTY || !process.stdout.isTTY) {
         throw new CommandError(

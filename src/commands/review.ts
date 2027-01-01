@@ -368,7 +368,7 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
 
     if (submitted.status === 402) {
       const message = reviewRefusalMessage(submitted) ??
-        "Review limit reached for this period. Upgrade at https://mergestorm.ai/billing";
+        "Review limit reached for this period. Add credits or upgrade at https://mergestorm.ai/billing";
       if (json) printJson(submitted.row, { status: "quota_exceeded", error: message });
       throw new CommandError(message, REVIEW_EXIT.quota, "review_quota");
     }

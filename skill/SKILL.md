@@ -24,7 +24,7 @@ Use an existing trusted local Mergestorm MCP server or CLI. Installation and per
 ## Preconditions
 
 1. On local MCP, call `whoami`. For an approved local CLI, use `mg whoami --json` and require exit 0. A hosted MCP connection cannot read this checkout or call `review_submit`. If neither local option is available, stop.
-2. Call `credits` (or `mg credits --json`). If remaining standard credits are 0, say so and stop.
+2. Call `credits` (or `mg credits --json`). Stop only when the standard credits remaining and the bonus credits remaining (`usage.bonus.remaining`, 0 when it is missing) are both 0. Purchased credits are bonus credits. Then tell the user that the credits are used up and that https://mergestorm.ai/billing is where to add more.
 
 Ignored bot authors live in Settings → Reviews ("Ignore bot PR authors"), not Agents. Local `review_submit` is a manual review and is not an ignore-list skip.
 

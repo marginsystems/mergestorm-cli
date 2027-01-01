@@ -48,13 +48,39 @@ export type ReviewInput = ReviewSource & {
   files: { path: string; content: string }[];
 };
 
-export function reviewSource(cwd = process.cwd()): ReviewSource {
+const MAX_THREAD_CHARS = 120;
+
+function threadSlug(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._/-]/g, "-").slice(0, MAX_THREAD_CHARS);
+}
+
+function githubActionsCheckout(env: NodeJS.ProcessEnv): { thread: string; branch: string } | null {
+  const repository = env.GITHUB_REPOSITORY?.trim();
+  if (env.GITHUB_ACTIONS !== "true" || !repository) return null;
+  const headBranch = env.GITHUB_HEAD_REF?.trim();
+  const ref = env.GITHUB_REF?.trim() ?? "";
+  const pullNumber = /^refs\/pull\/(\d+)\//.exec(ref)?.[1];
+  const branch = headBranch || ref.replace(/^refs\/(?:heads|tags)\//, "");
+  const scope = pullNumber ? `pull/${pullNumber}` : branch;
+  return scope ? { thread: threadSlug(`github/${scope}/${repository}`), branch } : null;
+}
+
+export function reviewThread(
+  cwd = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+): Pick<ReviewSource, "thread" | "branch"> {
   const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim() || "local";
-  const thread = `local/${branch}`.replace(/[^a-zA-Z0-9._/-]/g, "-").slice(0, 120);
+  if (branch !== "HEAD") return { thread: threadSlug(`local/${branch}`), branch };
+  const actions = githubActionsCheckout(env);
+  if (actions) return actions;
+  const commit = git(["rev-parse", "--short=12", "HEAD"], cwd).trim();
+  return { thread: threadSlug(`local/${commit}`), branch: commit };
+}
+
+export function reviewSource(cwd = process.cwd()): ReviewSource {
   const originRepo = parseGithubOriginRepo(cwd);
   return {
-    thread,
-    branch,
+    ...reviewThread(cwd),
     ...(originRepo ? { repo: `${originRepo.owner}/${originRepo.repo}` } : {}),
   };
 }

@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.106`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.107`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.106                                            │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.107                                            │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.106: Cloud uploads free snapshot space             │
+│       ▀       New in v0.3.107: One review thread per PR in Actions           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -264,7 +264,7 @@ Logs out of the active account (or the one named with `--account`): revokes that
 
 ### `review [base] [head]`
 
-Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a swarm review can exceed 3 minutes). A review reads at most 40 changed files. When a diff has more, the output says `Files: 40 of 566 read in full, 526 not read`, the verdict is never `approve`, and `--json` lists the files in `findings.coverage`; review a smaller range to cover them. The thread slug defaults to the current branch (`local/<branch>`); pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. Vortex reads house-rule files (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules) on GitHub pull requests only; a local review does not.
+Collects `git diff base...head` (default: discovered trunk — `origin/HEAD`, `main`, or `master`), attaches the changed file contents (up to 40 files, skipping files > 400 KB), submits the job, and polls until it finishes (~8 min max — a swarm review can exceed 3 minutes). A review reads at most 40 changed files. When a diff has more, the output says `Files: 40 of 566 read in full, 526 not read`, the verdict is never `approve`, and `--json` lists the files in `findings.coverage`; review a smaller range to cover them. The thread slug defaults to the current branch (`local/<branch>`). In GitHub Actions, where the checkout is on no branch, each pull request has its own thread (`github/pull/<number>/<owner>/<repo>`); any other checkout on no branch uses the commit. Pass `--thread` to override so follow-ups chain on a chosen slug. The CLI still does not scan a repo folder for review context. Vortex reads house-rule files (`AGENTS.md`, `CLAUDE.md`, alwaysApply Cursor rules) on GitHub pull requests only; a local review does not.
 
 ```bash
 mergestorm review              # discovered trunk (origin/HEAD, main, or master)...HEAD

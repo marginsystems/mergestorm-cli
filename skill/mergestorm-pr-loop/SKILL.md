@@ -74,7 +74,7 @@ Map these to `mergestorm.pr_review/v1` envelope fields; do not invent statuses.
 - status is `failed`: report to the human. Do not keep pushing to retrigger.
 - status is `in_progress` and the envelope has a `head_sha`: the pass is still running; call `review_wait_pr` again with the same `after_sha` and the same `after_pass`.
 - status is `none` (from an older MCP server: status is `in_progress` and the envelope has no `head_sha`): the wait timed out and no Vortex pass exists for your SHA yet. Call `review_wait_pr` once more with the same `after_sha` and the same `after_pass`. If it comes back the same way a second time in a row, start the review with `review_start_pr` (or `mergestorm pr owner/repo#N --start --head <sha>` from a shell) and tell the human whether Vortex started it; if that fails too, stop and tell the human that Vortex did not pick up the push. Do not post `@mergestorm-vortex review`: a comment starts a review only when the Mergestorm account owner, or the PR author on a repository under their own login, posts it. Do not push again to retrigger.
-- status is `quota_exceeded` (or its legacy spelling `trial_expired`): the account's review credits are used up for this period; tell the human calmly and stop. It is not an error and not a lapsed trial. Do not patch or push.
+- status is `quota_exceeded` (or its legacy spelling `trial_expired`): the account's review credits are used up for this period, purchased ones included; tell the human calmly, give them https://mergestorm.ai/billing to add more, and stop. It is not an error and not a lapsed trial. Do not patch or push.
 - status is `skipped`, `stopped`, or `synced`: surface the status and reason to the human and stop. Do not patch or push.
 
 ## Never

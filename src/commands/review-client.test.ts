@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { CommandError } from "../errors.js";
 import {
@@ -7,6 +11,7 @@ import {
   PrReviewPollTimeoutError,
   REVIEW_POLL_INTERVAL_MS,
   reviewRefusalMessage,
+  reviewThread,
   ReviewPollTimeoutError,
   submitReview,
   type ReviewInput,
@@ -229,4 +234,66 @@ test("a refused poll still fails at once", async () => {
   const polls = mockPolls([{ status: 403 }]);
   await assert.rejects(pollReview(cfg, "job-1", polls.clock), (err: unknown) => err instanceof CommandError);
   assert.equal(polls.calls(), 1);
+});
+
+function withCheckout(run: (cwd: string, commit: string) => void): void {
+  const cwd = mkdtempSync(join(tmpdir(), "mg-review-thread-"));
+  const inRepo = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  try {
+    inRepo("init", "-q", "-b", "feature/login");
+    inRepo("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "fixture");
+    run(cwd, inRepo("rev-parse", "--short=12", "HEAD"));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+const detach = (cwd: string) => execFileSync("git", ["checkout", "-q", "--detach"], { cwd });
+
+const pullRequestRun = (number: number): NodeJS.ProcessEnv => ({
+  GITHUB_ACTIONS: "true",
+  GITHUB_REPOSITORY: "acme/app",
+  GITHUB_REF: `refs/pull/${number}/merge`,
+  GITHUB_HEAD_REF: "feature/login",
+});
+
+test("a checkout on a branch keeps its local thread, in GitHub Actions too", () => {
+  withCheckout((cwd) => {
+    const onBranch = { thread: "local/feature/login", branch: "feature/login" };
+    assert.deepEqual(reviewThread(cwd, {}), onBranch);
+    assert.deepEqual(reviewThread(cwd, pullRequestRun(7)), onBranch);
+  });
+});
+
+test("each pull request in GitHub Actions has its own thread", () => {
+  withCheckout((cwd) => {
+    detach(cwd);
+    assert.deepEqual(reviewThread(cwd, pullRequestRun(7)), { thread: "github/pull/7/acme/app", branch: "feature/login" });
+    assert.equal(reviewThread(cwd, pullRequestRun(8)).thread, "github/pull/8/acme/app");
+  });
+});
+
+test("a GitHub Actions run without a pull request ref uses its branch or tag", () => {
+  withCheckout((cwd) => {
+    detach(cwd);
+    const run = { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "acme/app" };
+    assert.deepEqual(reviewThread(cwd, { ...run, GITHUB_REF: "refs/tags/v1.2.0" }), { thread: "github/v1.2.0/acme/app", branch: "v1.2.0" });
+    assert.deepEqual(reviewThread(cwd, { ...run, GITHUB_REF: "refs/heads/main", GITHUB_HEAD_REF: "fix/a b" }), { thread: "github/fix/a-b/acme/app", branch: "fix/a b" });
+  });
+});
+
+test("a long repository name never cuts the pull request number from the thread", () => {
+  withCheckout((cwd) => {
+    detach(cwd);
+    const { thread } = reviewThread(cwd, { ...pullRequestRun(12345), GITHUB_REPOSITORY: `acme/${"a".repeat(150)}` });
+    assert.equal(thread.length, 120);
+    assert.match(thread, /^github\/pull\/12345\//);
+  });
+});
+
+test("a checkout of a commit outside GitHub Actions is filed under that commit", () => {
+  withCheckout((cwd, commit) => {
+    detach(cwd);
+    assert.deepEqual(reviewThread(cwd, {}), { thread: `local/${commit}`, branch: commit });
+  });
 });
