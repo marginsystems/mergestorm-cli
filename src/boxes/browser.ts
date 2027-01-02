@@ -7,6 +7,7 @@ import { BOX_SIZES } from "../commands/run.js";
 import type { Config } from "../config.js";
 import { plainServerText } from "../errors.js";
 import { BoxApiError, createBoxApi, type BoxApi, type SetupChoice } from "./box-api.js";
+import { keepInUse } from "./box-in-use.js";
 import { acquirePreview, stagePreview } from "./browser-pool.js";
 import type { BrowserProgress, BrowserQueueStatus } from "./browser-queue.js";
 import { exitCodeOf, followRun } from "./follow-run.js";
@@ -23,7 +24,21 @@ export type BrowserAction =
   | { type: "mouseDown" | "mouseUp"; button: "left" | "middle" | "right" }
   | { type: "wheel"; deltaX: number; deltaY: number }
   | { type: "text"; text: string }
-  | { type: "wait"; ms: number };
+  | { type: "wait"; ms: number }
+  | { type: "waitFor"; text: string; gone?: boolean; ms: number }
+  | { type: "navigate"; path: string }
+  | { type: "reload" };
+
+export type BrowserElement = {
+  role: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  disabled?: true;
+  checked?: true;
+};
 
 export type BrowserFrame = {
   image: string;
@@ -33,8 +48,10 @@ export type BrowserFrame = {
   url: string;
   errors: string[];
   text: string;
+  elements?: BrowserElement[];
   width: number;
   height: number;
+  stopped?: string;
   lastOperationId?: string;
 };
 
@@ -42,6 +59,8 @@ export type BrowserOptions = {
   cwd: string;
   size?: keyof typeof BOX_SIZES;
   folder?: string;
+  path?: string;
+  cross_origin_isolated?: boolean;
   url?: string;
   setup?: string | false;
   command?: string;
@@ -122,6 +141,13 @@ export function getBrowserQueue(cfg: Config, signal?: AbortSignal): Promise<Brow
   return createBoxApi(cfg).browserQueue(signal);
 }
 
+function validPage({ folder, path, cross_origin_isolated: isolated }: BrowserOptions): boolean {
+  if (folder === undefined) return path === undefined && !isolated;
+  if (path === undefined) return true;
+  const base = "http://files";
+  return path.length <= 2048 && /^\/(?![\\/])/.test(path) && URL.canParse(path, base) && new URL(path, base).origin === base;
+}
+
 export function createBrowserClient(cfg: Config): BrowserClient {
   const api = createBoxApi(cfg);
   return {
@@ -130,6 +156,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
       if (machine === "nvidia" && input.folder === undefined && (input.command || typeof input.setup === "string")) {
         throw new Error("NVIDIA build commands and setup scripts require a static folder. Omit them to open a URL.");
       }
+      if (!validPage(input)) throw new Error("path and cross_origin_isolated need a folder, and path starts with one /, for example /game.html.");
       const { root, prefix } = await findWorktree(input.cwd, signal);
       if (machine === "nvidia" && input.folder !== undefined) {
         say("Checking NVIDIA access before building the preview");
@@ -141,6 +168,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
       let dedicated: string | undefined;
       let pooled: string | undefined;
       let archive: FileHandle | undefined;
+      const over = new AbortController();
       const folder = input.folder === undefined ? undefined : posix.join(prefix, input.folder);
       const linux = async () => {
         say("Taking a worktree snapshot");
@@ -156,6 +184,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
           };
           const box = await getBox({ api, clock, signal, workspace, waitSeconds: 1800, say, onBox: (box) => { dedicated = box.id; } });
           boxId = box.id;
+          void keepInUse(api, boxId, over.signal);
           say("Sending the snapshot to Linux");
           await syncSource({ api, boxId, source, clock, signal, say });
         } finally {
@@ -203,6 +232,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
         const frame = await frameFrom(cfg, boxId, shared ? "shared/open" : "open", {
           session, width: input.width ?? 1280, height: input.height ?? 720,
           folder: shared && archive ? "." : folder,
+          path: input.path, cross_origin_isolated: input.cross_origin_isolated,
           url: input.url,
         }, signal);
         signal.throwIfAborted();
@@ -222,6 +252,7 @@ export function createBrowserClient(cfg: Config): BrowserClient {
         }
         throw error;
       } finally {
+        over.abort();
         await archive?.close().catch(() => {});
       }
     },

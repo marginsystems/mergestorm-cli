@@ -111,6 +111,33 @@ test("formatJobDetailLines shows the swarm and skips it when the job had none", 
   assert.equal(plain.some((line) => /Swarm|Router|Asked/.test(line)), false);
 });
 
+test("formatJobDetailLines puts lower-confidence findings last under their own line and says which ones an owner held back", () => {
+  const body = "first\nsecond";
+  const lines = formatJobDetailLines({
+    job_id: "a",
+    status: "completed",
+    findings: {
+      inline: [
+        { path: "a.ts", line: 1, severity: "info", title: "Listed", body, listed: true },
+        { path: "a.ts", line: 2, severity: "warning", title: "Real", body, specialist: "security", ownerDecision: {} },
+      ],
+      off_diff: [
+        { path: "b.ts", severity: "info", body: "far", listed: true, ownerDecision: {} },
+        { path: "c.ts", severity: "warning", body: "near" },
+      ],
+    },
+  }).map(stripAnsi);
+  assert.deepEqual(lines.slice(lines.indexOf("")), [
+    "", "  [warning][security] a.ts:2 · Real (held back: owner decision)", "  first", "  second",
+    "", "  [warning] off-diff c.ts", "  near",
+    "", "  More findings (lower confidence):",
+    "", "  [info] a.ts:1 · Listed", "  first", "  second",
+    "", "  [info] off-diff b.ts (held back: owner decision)", "  far",
+  ]);
+  const clean = formatJobDetailLines({ job_id: "b", status: "completed", findings: { inline: [], off_diff: [] } }).map(stripAnsi);
+  assert.deepEqual(clean.slice(-2), ["", "  No findings."]);
+});
+
 const CONFIG_SETTINGS = { vortex_swarm_mode: "off", vortex_governance_specialist_enabled: false, cyclone_connected: false, github_connected: true } as unknown as SettingsResponse;
 
 test("buildConfigRows shows Swarm mode as an on/off row after the Governance specialist, once", () => {
@@ -147,4 +174,11 @@ test("configTogglePatch sends Swarm mode as on or off and every other row as its
   assert.deepEqual(configTogglePatch("vortex_swarm_max_enabled", true), { vortex_swarm_max_enabled: true });
   assert.deepEqual(configTogglePatch("auto_review_enabled", true), { auto_review_enabled: true });
   assert.deepEqual(configTogglePatch("auto_patch_enabled", false), { auto_patch_enabled: false });
+});
+
+test("the Status tab names the team in use", () => {
+  const input = { account: "mark", keyPrefix: "msk_live_abcd", keyName: null, plan: null, apiBase: "https://api.example.test", reachable: true, keyInvalid: false };
+  const team = { type: "team" as const, id: "t1", name: "Acme", role: "admin" };
+  assert.match(stripAnsi(buildStatusTabLines({ ...input, workspace: team }).join("\n")), /Account {1}mark\n {2}Team {4}Acme \(admin\)\n {2}Key/);
+  assert.doesNotMatch(buildStatusTabLines(input).join("\n"), /Team/);
 });

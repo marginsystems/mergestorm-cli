@@ -208,6 +208,20 @@ test("collectChangedFiles reads nothing through a link in the working tree", asy
   }
 });
 
+test("the changed names are the same from a subfolder, also when git is set to relative paths", async () => {
+  const f = await featureBranchRepo("mg-git-relative-");
+  try {
+    const nested = path.join(f.repo, "docs");
+    await mkdir(nested);
+    for (const relative of ["false", "true"]) {
+      execFileSync("git", ["config", "diff.relative", relative], { cwd: f.repo });
+      assert.deepEqual((await changedNamesInSandbox("main", "feature", nested)).sort(), ["README.md", "readme-link", "src/new.ts"], relative);
+    }
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test("a base or a head that looks like a git option fails and writes no file", async () => {
   const f = await featureBranchRepo("mg-git-option-");
   try {

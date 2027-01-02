@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { saveAccount, useAccount } from "../config.js";
 import { CommandError } from "../errors.js";
 import { cmdWhoami } from "./whoami.js";
+import { ACME, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { withTeam } from "../team-choice.js";
 
 function withTempHome(t: { after: (fn: () => void) => void }): string {
   const root = mkdtempSync(path.join(tmpdir(), "mg-whoami-"));
@@ -139,4 +141,22 @@ test("whoami prints the account line in a terminal, and says when the API cannot
     await cmdWhoami([]);
     assert.match(output.join("\n"), expected);
   }
+});
+
+test("whoami names the person and the team in use", async (t) => {
+  await signedIn(t);
+  const me = {
+    account: { github_login: "mark", email: null },
+    workspace: { type: "team" as const, ...ACME },
+    key: { prefix: "msk_live_mark", name: "laptop", created_at: "2026-01-01T00:00:00Z", last_used_at: null },
+    plan_key: "team",
+    usage: { standard: { used: 1, limit: 10, remaining: 9 } },
+  };
+  teamServer(t, { answer: () => ({ body: me }) });
+  await withTeam("Acme", async () => {
+    assert.match(await printed(() => cmdWhoami([])), /Account {2}mark\n {2}Team {5}Acme \(member\)\n/);
+    const payload = JSON.parse(await printed(() => cmdWhoami(["--json"]))) as { account: string; workspace: unknown };
+    assert.equal(payload.account, "mark");
+    assert.deepEqual(payload.workspace, me.workspace);
+  });
 });

@@ -94,6 +94,34 @@ test("a diff over its limit is refused, and one over a megabyte is read whole", 
   assert.throws(() => commitDiff(root, "main", head, 1_000), refusedAs(/diff is over 1,000 bytes/));
 });
 
+test("git settings do not change the uploaded diff", async (t) => {
+  const { root, git } = await repository(t, { "a.txt": "one\n\ntwo\n", "café.txt": "one\n", "gone.txt": "one\n" });
+  const pinLibrary = (commit: string) => git("update-index", "--add", "--cacheinfo", `160000,${commit},library`);
+  pinLibrary("1".repeat(40));
+  git("commit", "-qm", "library");
+  git("checkout", "-q", "-b", "feature");
+  await writeFile(path.join(root, "a.txt"), "one\n\nthree\n");
+  await writeFile(path.join(root, "café.txt"), "two\n");
+  git("add", "a.txt", "café.txt");
+  git("rm", "-q", "gone.txt");
+  pinLibrary("2".repeat(40));
+  git("commit", "-qm", "change");
+  const head = git("rev-parse", "HEAD");
+  const plain = commitDiff(root, "main", head).toString();
+  for (const [key, value] of [
+    ["color.ui", "always"], ["color.diff", "always"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+    ["diff.srcPrefix", "x/"], ["diff.dstPrefix", "y/"], ["diff.submodule", "log"],
+    ["diff.suppressBlankEmpty", "true"], ["core.quotePath", "true"],
+  ] as const) {
+    await t.test(`${key}=${value}`, (setting) => {
+      git("config", key, value);
+      setting.after(() => git("config", "--unset", key));
+      assert.equal(commitDiff(root, "main", head).toString(), plain);
+    });
+  }
+  for (const line of ["+++ b/a.txt", "+++ b/café.txt", "--- a/gone.txt", "+++ b/library"]) assert.ok(plain.split("\n").includes(line), line);
+});
+
 test("a base that looks like a git option is never read as one", async (t) => {
   const { root, commit } = await repository(t, { "a.txt": "one\n" });
   const target = path.join(root, "written");

@@ -5,6 +5,7 @@ import {
   LandedQueueReadError,
   readLandedQueueEntry,
   apiFetch,
+  devicePost,
   MERGESTORM_CLIENT_HEADER,
   resolveClientHeader,
   setDefaultClientHeader,
@@ -21,6 +22,10 @@ import {
   listStacks,
   parseRetryAfterSeconds,
   patchSettings,
+  patchRepoSettings,
+  listRepoSettings,
+  REPO_SETTINGS_KEYS,
+  SETTINGS_WRITABLE_KEYS,
   resumeSeam,
   setStackPolicy,
   syncStack,
@@ -322,9 +327,12 @@ const SETTINGS_BODY = {
   review_unit_land_prs_enabled: true,
   cyclone_skip_ci_enabled: true,
   cyclone_patch_unverified_languages: false,
+  cyclone_patch_human_reviews: false,
+  comment_requests_from_writers: true,
   vortex_seam_specialist_enabled: true,
   vortex_governance_specialist_enabled: false,
   vortex_swarm_mode: "off",
+  vortex_review_language: "en",
   auto_land_default: false,
 };
 
@@ -394,6 +402,33 @@ test("patchSettings rejects an empty patch without a request", async () => {
     () => patchSettings({}, cfg),
     (err: unknown) => err instanceof CommandError && err.code === "usage",
   );
+});
+
+test("the review language is writable for the account and for one repository", async () => {
+  assert.ok(SETTINGS_WRITABLE_KEYS.includes("vortex_review_language"));
+  assert.ok(REPO_SETTINGS_KEYS.includes("vortex_review_language"));
+  originalFetch = globalThis.fetch;
+  const seen: unknown[] = [];
+  let stored: string | null = null;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (init?.method !== "PATCH") return Response.json({ repos: [{ owner: "acme", repo: "app", vortex_review_language: stored }] });
+    const body = JSON.parse(String(init.body)) as { vortex_review_language: string | null };
+    seen.push([url, body]);
+    if (url.endsWith("/api/v1/settings")) return Response.json({ ...SETTINGS_BODY, ...body });
+    stored = body.vortex_review_language;
+    return Response.json({ owner: "acme", repo: "app", vortex_review_language: stored });
+  };
+
+  assert.equal((await patchSettings({ vortex_review_language: "ja" }, cfg)).vortex_review_language, "ja");
+  assert.equal((await patchRepoSettings("acme", "app", { vortex_review_language: "pt-BR" }, cfg)).vortex_review_language, "pt-BR");
+  assert.equal((await listRepoSettings(cfg))[0]!.vortex_review_language, "pt-BR");
+  assert.equal((await patchRepoSettings("acme", "app", { vortex_review_language: null }, cfg)).vortex_review_language, null);
+  assert.deepEqual(seen, [
+    ["https://api.example.test/api/v1/settings", { vortex_review_language: "ja" }],
+    ["https://api.example.test/api/v1/settings/repos/acme/app", { vortex_review_language: "pt-BR" }],
+    ["https://api.example.test/api/v1/settings/repos/acme/app", { vortex_review_language: null }],
+  ]);
 });
 
 test("stack reads preserve structured rate-limit details", async () => {
@@ -1257,4 +1292,14 @@ test("apiFetch sends x-mergestorm-client with default CLI, module default, cfg.c
 
   setDefaultClientHeader(null);
   assert.equal(resolveClientHeader(cfg), `mergestorm-cli/${cliVersion()}`);
+});
+
+test("a device sign-in call names the client that makes it", async (t) => {
+  const sent: Array<string | null> = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    sent.push(new Headers(init?.headers).get(MERGESTORM_CLIENT_HEADER));
+    return new Response("{}", { status: 200 });
+  });
+  await devicePost("https://api.example.test", "/api/v1/cli/device", {});
+  assert.match(sent[0] ?? "", /^mergestorm-cli\/\d+\.\d+\.\d+/);
 });

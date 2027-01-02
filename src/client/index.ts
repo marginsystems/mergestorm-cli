@@ -20,6 +20,19 @@ export {
   type StoredAccount,
 } from "../config.js";
 
+export { PERSONAL } from "../team-choice.js";
+export {
+  inTeam,
+  isTeamRefusal,
+  listTeams,
+  pinAnswered,
+  resolveTeam,
+  workspaceInUse,
+  workspaceLabel,
+  type Team,
+  type Workspace,
+} from "../teams.js";
+
 export {
   BEARER_SETTINGS,
   BEARER_BOOLEAN_SETTINGS_KEYS,
@@ -305,6 +318,7 @@ export { boxKey } from "../boxes/workspace.js";
 export { stopEach, worktreeBoxes } from "../commands/box.js";
 export {
   BOX_SIZES,
+  MAX_TIMEOUT_SECONDS,
   boxFailureText,
   newRunProgress,
   runOnBox,

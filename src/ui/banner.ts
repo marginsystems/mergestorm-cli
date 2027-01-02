@@ -362,6 +362,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.107": [
     "One review thread per PR in Actions",
   ],
+  "0.3.108": [
+    "Work in your teams with `mg team`",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

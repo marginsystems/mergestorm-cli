@@ -12,7 +12,9 @@ import {
 import { BEARER_SETTINGS, BEARER_SETTINGS_LABELS } from "../automation-catalog.js";
 import { apiBase, keyDisplay, loadConfig, resolveApiKey, settleAccountName } from "../config.js";
 import { CommandError } from "../errors.js";
+import { workspaceInUse, workspaceLabel, type Workspace } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
+import { MORE_FINDINGS_LINE, placeFindings, type PlacedFinding } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
 import {
   coverageLabel,
@@ -48,6 +50,7 @@ export function toPanelJob(job: JobListItem): UsagePanelJob {
 
 export type StatusTabInput = {
   account?: string | null;
+  workspace?: Workspace | null;
   keyPrefix: string;
   keyName: string | null;
   plan: string | null;
@@ -91,6 +94,7 @@ function creditsValue(input: StatusTabInput): string {
 export function buildStatusTabLines(input: StatusTabInput): string[] {
   const lines: string[] = [];
   if (input.account) lines.push(field("Account", ansi.bold(input.account)));
+  if (input.workspace) lines.push(field("Team", workspaceLabel(input.workspace)));
   lines.push(field("Key", `${ansi.bold(input.keyPrefix)}${input.keyName ? ` (${input.keyName})` : ""}`));
   if (input.plan) lines.push(field("Plan", input.plan));
   lines.push(field("API", input.apiBase));
@@ -131,24 +135,14 @@ export function formatJobDetailLines(row: ReviewJobRow): string[] {
     lines.push("");
     for (const l of summary.split("\n")) lines.push(`  ${l}`);
   }
-  const inline = e.findings?.inline ?? [];
-  const off = e.findings?.off_diff ?? e.findings?.offDiff ?? [];
-  for (const c of inline) {
-    lines.push("");
-    const lane = c.specialist ? `[${c.specialist}]` : "";
-    const title = c.title ? ` · ${c.title}` : "";
-    lines.push(`  [${c.severity}]${lane} ${c.path}:${c.line}${title}`);
-    for (const l of c.body.split("\n")) lines.push(`  ${l}`);
-  }
-  for (const c of off) {
-    lines.push("");
-    lines.push(`  [${c.severity}] off-diff ${c.path ?? ""}`);
-    for (const l of c.body.split("\n")) lines.push(`  ${l}`);
-  }
-  if (inline.length === 0 && off.length === 0 && e.status === "completed") {
-    lines.push("");
-    lines.push("  No findings.");
-  }
+  const { ordinary, listed } = placeFindings(e.findings, " · ");
+  const show = (findings: PlacedFinding[]) => {
+    for (const { place, body } of findings) lines.push("", `  ${place}`, ...body.split("\n").map((l) => `  ${l}`));
+  };
+  show(ordinary);
+  if (listed.length > 0) lines.push("", `  ${MORE_FINDINGS_LINE}`);
+  show(listed);
+  if (ordinary.length + listed.length === 0 && e.status === "completed") lines.push("", "  No findings.");
   return lines;
 }
 
@@ -270,9 +264,12 @@ export async function openTabsBrowser(initial: TabId): Promise<void> {
     }
   }
 
+  const workspace = keyInvalid ? null : (me?.workspace ?? (await workspaceInUse(cfg)));
+  const reachability = statusReachabilityNote({ reachable: me !== null, keyInvalid });
   const data: TabsData = {
     statusLines: buildStatusTabLines({
       account: me ? await settleAccountName(cfg, me) : cfg.account,
+      workspace,
       keyPrefix: me?.key.prefix ?? keyDisplay(key) ?? "msk_live_…",
       keyName: me?.key.name ?? null,
       plan: me ? (me.plan_label_key ?? me.plan_key) : null,
@@ -284,7 +281,7 @@ export async function openTabsBrowser(initial: TabId): Promise<void> {
       remaining: me?.usage.standard.remaining,
       resetsAt: me?.resets_at,
     }),
-    footerNote: statusReachabilityNote({ reachable: me !== null, keyInvalid }),
+    footerNote: workspace?.type === "team" ? `${workspaceLabel(workspace)} · ${reachability}` : reachability,
     usage: me
       ? {
           keyPrefix: me.key.prefix,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BoxApiError, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
-import { acquirePreview } from "./browser-pool.js";
+import { acquirePreview, stagePreview } from "./browser-pool.js";
 import type { BrowserQueueStatus, BrowserTurn } from "./browser-queue.js";
 
 function fleet() {
@@ -333,4 +333,18 @@ test("a daily limit observed during a poll stops acquisition across both hosts",
   api.get = async id => ({ ...await get(id), state: "ended", end_reason: "gpu_daily_limit" });
   await assert.rejects(acquire("a"), { code: "gpu_daily_limit" });
   assert.equal(requests.length, 1);
+});
+
+test("a preview over the transfer limit is refused with its own text, one at the limit is kept", async () => {
+  const api: Pick<BoxApi, "preview"> = {
+    preview: async function* () {
+      yield Buffer.alloc(6);
+      yield Buffer.alloc(6);
+    },
+  };
+  const { signal } = new AbortController();
+  await assert.rejects(stagePreview(api, "b", "dist", signal, 11), /^Error: Compressed preview exceeds 510 MiB$/);
+  const file = await stagePreview(api, "b", "dist", signal, 12);
+  assert.equal((await file.stat()).size, 12);
+  await file.close();
 });

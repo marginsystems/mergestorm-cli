@@ -18,8 +18,8 @@ function fakeClock(): Clock & { pauses: number[] } {
 
 const lost = () => new BoxApiError("lost", { status: 0 });
 
-test("a lost connection, 502, 503, 504 and 429 are tried again, other answers are not", async () => {
-  for (const status of [0, 429, 502, 503, 504]) {
+test("a lost connection, 429, 500, 502, 503 and 504 are tried again, other answers are not", async () => {
+  for (const status of [0, 429, 500, 502, 503, 504]) {
     let calls = 0;
     const answer = await withRetry(
       async () => {
@@ -32,7 +32,7 @@ test("a lost connection, 502, 503, 504 and 429 are tried again, other answers ar
     assert.equal(answer, "ok");
     assert.equal(calls, 3);
   }
-  for (const error of [new BoxApiError("gone", { status: 410 }), new BoxApiError("bug", { status: 500 }), new Error("other")]) {
+  for (const error of [new BoxApiError("gone", { status: 410 }), new BoxApiError("bug", { status: 500, code: "box_error" }), new Error("other")]) {
     let calls = 0;
     await assert.rejects(withRetry(async () => { calls += 1; throw error; }, { clock: fakeClock() }), (seen) => seen === error);
     assert.equal(calls, 1);

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildChainHelpLines, formatThreadTimeline } from "./jobs.js";
-import { formatBranchRow } from "./branches.js";
+import { cmdBranches, formatBranchRow } from "./branches.js";
 import type { ThreadDetail, ThreadListItem } from "../api.js";
+import { ACME, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { withTeam } from "../team-choice.js";
 
 test("formatBranchRow prefers branch name and includes job/verdict/when", () => {
   const item: ThreadListItem = {
@@ -92,4 +94,14 @@ test("buildChainHelpLines missing chain tells you how to start", () => {
   assert.match(text, /review/);
   assert.match(text, /branches/);
   assert.match(text, /chain <slug>/);
+});
+
+test("branches says which team it lists, in the text and the JSON", async (t) => {
+  await signedIn(t);
+  const items = [{ slug: "local/x", branch: "x", owner: null, repo: null, pr_number: null, status: "active", job_count: 1, last_verdict: null, last_activity_at: "2026-01-01T00:00:00Z" }];
+  teamServer(t, { answer: () => ({ body: { items } }) });
+  await withTeam("Acme", async () => {
+    assert.match(await printed(() => cmdBranches([])), /Team {2}Acme \(member\)/);
+    assert.deepEqual(JSON.parse(await printed(() => cmdBranches(["--json"]))), { items, workspace: { type: "team", ...ACME } });
+  });
 });

@@ -2,6 +2,7 @@
 import { stdin as input, stdout as output } from "node:process";
 import { splitAccountFlag, withAccount } from "./config.js";
 import { CommandError } from "./errors.js";
+import { splitTeamFlag, withTeam } from "./team-choice.js";
 import {
   dispatchCommand,
   formatUsageBody,
@@ -29,12 +30,12 @@ ${formatUsageBody()}
 `);
 }
 
-async function runCommand(cmd: string, args: string[], account: string | undefined): Promise<void> {
+async function runCommand(cmd: string, args: string[], chosen: { account?: string; team?: string }): Promise<void> {
   if (cmd === "help" || cmd === "?") {
     usage();
     return;
   }
-  const ok = await dispatchCommand(cmd, args, { mode: "oneshot", account });
+  const ok = await dispatchCommand(cmd, args, { mode: "oneshot", ...chosen });
   if (!ok) {
     usage();
     throw new CommandError(`unknown command: ${cmd}`);
@@ -43,12 +44,13 @@ async function runCommand(cmd: string, args: string[], account: string | undefin
 
 async function main(): Promise<void> {
   try {
-    const { account, args: argv } = splitAccountFlag(process.argv.slice(2));
+    const { account, args: unnamed } = splitAccountFlag(process.argv.slice(2));
+    const { team, args: argv } = splitTeamFlag(unnamed);
     const [cmd, ...args] = argv;
 
     if (!cmd) {
       if (input.isTTY && output.isTTY) {
-        await withAccount(account, () => runShell());
+        await withAccount(account, () => withTeam(team, () => runShell()));
         return;
       }
       usage();
@@ -65,7 +67,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    await runCommand(cmd, args, account);
+    await runCommand(cmd, args, { account, team });
   } catch (err) {
     if (err instanceof CommandError) {
       if (!err.alreadyPrinted) console.error(err.message);

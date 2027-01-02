@@ -8,6 +8,7 @@ import {
   rateLimitedMessage,
 } from "../errors.js";
 import { discoverTrunk } from "../git-stack.js";
+import { pinAnswered, workspaceInUse, workspaceLabel } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { formatFindingsLines, type ReviewFindings } from "../ui/findings.js";
 import { humanSummary } from "../ui/human-summary.js";
@@ -319,7 +320,7 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
   };
 
   try {
-    const cfg = await loadConfig();
+    let cfg = await loadConfig();
     progress(`Collecting diff ${base}...${head} …`);
     const collected = parsed.swarmMax
       ? { swarmMax: true as const, input: await collectSwarmMaxInput(base, head) }
@@ -396,6 +397,10 @@ export async function cmdReview(args: string[], opts: ReviewOptions = {}): Promi
       if (json) printJson(submitted.row, { status: "failed", error: message });
       throw new CommandError(message, REVIEW_EXIT.failed, "review_failed");
     }
+
+    const payer = await workspaceInUse(cfg);
+    if (payer?.type === "team") progress(`Team  ${workspaceLabel(payer)}`);
+    cfg = pinAnswered(cfg);
 
     if (!parsed.wait) {
       if (json) printJson(submitted.row, { jobId });

@@ -1,9 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { runGit } from "./git-run.js";
-import type { BoxSnapshot } from "./box-api.js";
+import { MAX_TRANSFER_BYTES, type BoxSnapshot } from "./box-api.js";
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const TOO_LARGE =
+  `the source to send is larger than ${MAX_TRANSFER_BYTES / 1024 ** 2} MiB, the most one upload can have. ` +
+  "Add large files that the command does not need to .gitignore or .git/info/exclude. " +
+  "When Git already tracks one, also remove it with git rm --cached and commit that";
 
 export type PackSource = { root: string; commit: string; head: string; objectDirectory: string; changedBlobs: string[] };
 
@@ -54,6 +58,7 @@ export class PackStream {
   constructor(
     private readonly source: PackSource,
     private readonly objects: Buffer,
+    private readonly maxBytes = MAX_TRANSFER_BYTES,
   ) {}
 
   close(): void {
@@ -77,6 +82,10 @@ export class PackStream {
     child.stdin.end(this.objects);
     try {
       for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+        if (this.bytes + chunk.length > this.maxBytes) {
+          this.failure = new Error(TOO_LARGE);
+          throw this.failure;
+        }
         this.bytes += chunk.length;
         yield chunk;
       }

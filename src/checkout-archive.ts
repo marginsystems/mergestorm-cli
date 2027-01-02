@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { CommandError, REVIEW_EXIT } from "./errors.js";
+import { uploadDiffArgs } from "./git.js";
 
 export type CheckoutArchiveLimits = {
   compressedBytes: number;
@@ -73,7 +74,7 @@ function gitBytes(args: string[], cwd: string, maxBytes: number): Buffer | null 
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") return null;
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(result.stderr.toString("utf8").trim() || `git ${args[0]} failed`);
+    throw new Error(result.stderr.toString("utf8").trim() || `git ${args.join(" ")} failed`);
   }
   return result.stdout;
 }
@@ -84,11 +85,7 @@ export function commitDiff(
   headCommit: string,
   maxBytes = CHECKOUT_ARCHIVE_LIMITS.diffBytes,
 ): Buffer {
-  const diff = gitBytes(
-    ["diff", "--no-ext-diff", "--no-textconv", "--end-of-options", `${base}...${headCommit}`, "--"],
-    root,
-    maxBytes,
-  );
+  const diff = gitBytes(uploadDiffArgs(base, headCommit), root, maxBytes);
   if (!diff) throw tooLarge(`The diff is over ${maxBytes.toLocaleString("en-US")} bytes`);
   return diff;
 }

@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { boxKey, machineId, workspaceKey, workspaceLabel } from "./workspace.js";
+import type { Box } from "./box-api.js";
+import { boxKey, boxesOf, machineId, workspaceKey, workspaceLabel } from "./workspace.js";
 
 function folder(t: TestContext): string {
   const dir = mkdtempSync(path.join(tmpdir(), "mg-workspace-"));
@@ -50,6 +51,22 @@ test("two Breeze chats that share a home and a folder name get a machine each, a
   const all = [...own, ...await keysOf(second), ...await keysOf(undefined)];
   assert.equal(new Set(all).size, all.length);
   assert.deepEqual(await keysOf("not-a-chat"), await keysOf(undefined));
+});
+
+test("a worktree has its own Linux and NVIDIA box in the account's list", async (t) => {
+  const before = process.env.MERGESTORM_HOME;
+  process.env.MERGESTORM_HOME = folder(t);
+  t.after(() => {
+    if (before === undefined) delete process.env.MERGESTORM_HOME;
+    else process.env.MERGESTORM_HOME = before;
+  });
+  const { signal } = new AbortController();
+  const boxOf = async (id: string, root: string, machine: "linux" | "nvidia"): Promise<Box> => ({
+    id, workspace_key: await boxKey(root, machine), label: "", size: 2, state: "running", waiting_for: null, requested_at: "", end_reason: null,
+  });
+  const all = [await boxOf("b1", "/work/one", "nvidia"), await boxOf("b2", "/work/two", "linux"), await boxOf("b3", "/work/one", "linux")];
+  const api = { list: async (given?: AbortSignal) => (given === signal ? all : []) };
+  assert.deepEqual((await boxesOf(api, "/work/one", signal)).map((box) => box.id), ["b1", "b3"]);
 });
 
 test("a Linux box keeps the worktree's key and an NVIDIA box has one of its own", async (t) => {

@@ -1,6 +1,7 @@
 import { DEFAULT_API, splitAccountFlag, withAccount } from "../config.js";
-import { CommandError } from "../errors.js";
+import { CommandError, REVIEW_EXIT } from "../errors.js";
 import { MEMORY_WRITE_KINDS } from "../memory-api.js";
+import { splitTeamFlag, withTeam, withoutTeam } from "../team-choice.js";
 import type { CommandSpec } from "../ui/prompt.js";
 import { cmdAccount } from "./account.js";
 import { BOX_USAGE, cmdBox } from "./box.js";
@@ -21,6 +22,7 @@ import { cmdSettings } from "./settings.js";
 import { cmdSkill } from "./skill.js";
 import { cmdStack } from "./stack.js";
 import { cmdStatus } from "./status.js";
+import { cmdTeam } from "./team.js";
 import { cmdWhoami } from "./whoami.js";
 
 /** Shared dispatch context for oneshot argv and the interactive shell. */
@@ -28,6 +30,7 @@ export type CommandContext = {
   mode: "oneshot" | "shell";
   signal?: AbortSignal;
   account?: string;
+  team?: string;
   /** Shell: refresh banner after login/logout. */
   afterAuth?: () => Promise<void>;
 };
@@ -40,6 +43,7 @@ export type RegistryCommand = {
   summary: string;
   /** Lines under oneshot `Usage:` (already prefixed with `mergestorm …`). */
   usage: string[];
+  personalOnly?: true;
   run: (args: string[], ctx: CommandContext) => Promise<void>;
 };
 
@@ -50,6 +54,7 @@ export type RegistryCommand = {
 export const COMMAND_REGISTRY: RegistryCommand[] = [
   {
     name: "login",
+    personalOnly: true,
     summary: "Sign in via browser (or paste a key); adds an account, up to 3",
     usage: [
       "mergestorm login                Sign in via browser and add the account (up to 3 saved)",
@@ -64,6 +69,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "logout",
+    personalOnly: true,
     summary: "Log out of the active account and revoke its key",
     usage: ["mergestorm logout               Log out of the active account (or --account <name>) and revoke its key"],
     async run(_args, ctx) {
@@ -73,6 +79,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "account",
+    personalOnly: true,
     summary: "Saved accounts: list, use <name>, remove <name>",
     usage: [
       "mergestorm account list [--json]  Saved accounts (up to 3), the active one marked",
@@ -82,6 +89,19 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
     async run(args, ctx) {
       await cmdAccount(args);
       if (ctx.afterAuth) await ctx.afterAuth();
+    },
+  },
+  {
+    name: "team",
+    summary: "Your teams: list, use <name>, and the one in use",
+    usage: [
+      "mergestorm team                 The team in use",
+      "mergestorm team list [--json]   Your teams and your role in each",
+      "mergestorm team use <name|id>   Use this team for commands that name no repository",
+      "mergestorm team use personal    Go back to your personal account",
+    ],
+    async run(args) {
+      await cmdTeam(args);
     },
   },
   {
@@ -107,6 +127,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "run",
+    personalOnly: true,
     summary: "Run a heavy command on a Mergestorm machine",
     usage: RUN_USAGE,
     async run(args, ctx) {
@@ -118,6 +139,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "box",
+    personalOnly: true,
     summary: "Your Mergestorm machines: list, stop",
     usage: BOX_USAGE,
     async run(args) {
@@ -145,7 +167,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "dismiss",
-    summary: "Dismiss Vortex findings you verified are wrong, or the author or owner declined or deferred (audited)",
+    summary: "Dismiss Vortex findings you verified are wrong, or the author, the owner or, unless the account limits that to its owner, someone with write access declined or deferred (audited)",
     usage: [
       "mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview",
       "  Lists the review's findings (ids) and the seam gate; writes nothing",
@@ -271,12 +293,15 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--repo-overview on|off]",
       "  [--cyclone-skip-ci on|off]",
       "  [--cyclone-patch-unverified on|off]  Patch languages we cannot typecheck",
+      "  [--patch-human-reviews on|off]  With auto patch on, also fix reviews written by people (off by default); a review that mentions @cyclone or @mergestorm-cyclone is fixed either way",
       "  [--vortex-seam on|off] [--vortex-governance on|off] [--vortex-skip-all-clear on|off]",
       "  [--swarm on|off]  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain; charged by usage)",
       "  [--swarm-max on|off]  Swarm plus a search of the rest of the repository for what the change breaks; turns Swarm on (charged by usage, more than Swarm)",
+      "  [--swarm-trials on|off]  Free automatic Swarm trials and their invitations on reviews with no findings (on by default); off for every repository, and a trial someone asks for still runs",
       "  [--vortex-secondary-findings on|off]  Swarm lists its lower-confidence findings in the review; off shows only the count",
       "  [--issue-review on|off]  Account default for Vortex issue reviews; --repo overrides it per repository",
       "  [--issue-auto-review on|off]  Review new issues by themselves; off waits for a mention",
+      "  [--comment-requests on|off]  People with write access on GitHub can ask for reviews, decline or defer findings and start Cyclone fixes in pull request comments (on by default); off keeps that to you; --repo overrides it per repository",
       "  [--auto-land on|off]  Auto land default for new stacks",
       "  [--auto-land-bots on|off]  Account default: pull requests by bots on the --ignore-bot list (Dependabot, Renovate) can land without a Vortex review once their checks pass; --repo overrides it per repository",
       "  [--auto-land-settle <seconds>]  How long Auto land waits before queueing (15-300, default 60)",
@@ -289,11 +314,14 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  [--ignore-bot add <login>|remove <login>|clear]",
       "  [--cyclone-patch-bot add <login>|remove <login>|clear]  Bots whose comments Cyclone patches (default mergestorm-vortex)",
       "  [--vortex-skip-check none|neutral] [--vortex-findings failure|neutral|success]",
+      "  [--review-language <code>]  Language of Vortex review comments, summaries and suggested fixes on GitHub, such as ja, es or pt-BR (default en)",
+      "    Your code stays unchanged; translated reviews use some extra credits; --repo overrides it per repository",
       "  [--cyclone-fail-check failure|neutral]",
       "  With flags: PATCH those settings and print the stored result",
       "mergestorm settings --repos [--json]    Repository-level settings for every connected repository",
       "mergestorm settings --repo <owner>/<repo> [--auto-patch on|off|inherit] [--auto-review on|off|inherit] [--auto-land on|off|inherit] [--json]",
-      "  Also with --repo: --auto-land-bots, --issue-review, --issue-auto-review, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits",
+      "  Also with --repo: --auto-land-bots, --issue-review, --issue-auto-review, --comment-requests, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits",
+      "  [--review-language <code>|inherit]  Review language for this repository",
       "  A repository value beats the account setting; a stack override (mergestorm stack set) beats the repository.",
       "  inherit clears the repository value so the account setting applies. --auto-land seeds new stacks only.",
     ],
@@ -303,6 +331,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
   },
   {
     name: "memory",
+    personalOnly: true,
     summary: "Your memories: list, search, add, update, delete, mode",
     usage: [
       "mergestorm memory list [--scope user|repo] [--repo <owner/repo>] [--kind <kind>] [--json]",
@@ -432,6 +461,10 @@ export function shellCommandSpecs(): CommandSpec[] {
   return specs;
 }
 
+function personalOnlyNames(): string {
+  return COMMAND_REGISTRY.filter((command) => command.personalOnly).map(({ name }) => name).join(", ");
+}
+
 export function formatUsageBody(): string {
   // Historical order: interactive entry → shell → version → registry (minus shell).
   const shellEntry = COMMAND_REGISTRY.find((c) => c.name === "shell");
@@ -449,10 +482,15 @@ export function formatUsageBody(): string {
   mg is a short alias for mergestorm (same binary).
   --account <name> before or after any command runs it as that saved account
   without changing the active one; MERGESTORM_ACCOUNT=<name> does the same.
+  --team <name or id> before or after any command runs it in that team, and
+  --team personal in your own account; MERGESTORM_TEAM=<name> does the same.
+  Without it, a command about a repository, review or stack runs in the account
+  that has it. ${personalOnlyNames()} always use your own account.
 
 Env:
   MERGESTORM_API_KEY   API key (overrides every saved account)
   MERGESTORM_ACCOUNT   Saved account to run as (default: the active one)
+  MERGESTORM_TEAM      Team to run in, by name or id, or personal
   MERGESTORM_API_URL   API base (default ${DEFAULT_API})
   MERGESTORM_HOME      State directory for login and stack state (default ~/.mergestorm)
 `;
@@ -471,7 +509,13 @@ export async function dispatchCommand(
   if (!cmd) return false;
   // `shell` as a subcommand is oneshot-only.
   if (cmd.name === "shell" && ctx.mode === "shell") return false;
-  const split = splitAccountFlag(args);
-  await withAccount(split.account ?? ctx.account, () => cmd.run(split.args, ctx));
+  const byAccount = splitAccountFlag(args);
+  const byTeam = splitTeamFlag(byAccount.args);
+  const team = byTeam.team ?? ctx.team;
+  if (cmd.personalOnly && team) {
+    throw new CommandError(`mergestorm ${cmd.name} always uses your own account, so it takes no --team.`, REVIEW_EXIT.usage, "usage");
+  }
+  const run = () => cmd.run(byTeam.args, ctx);
+  await withAccount(byAccount.account ?? ctx.account, () => (cmd.personalOnly ? withoutTeam(run) : withTeam(team, run)));
   return true;
 }

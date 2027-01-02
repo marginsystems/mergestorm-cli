@@ -1,6 +1,7 @@
 import { getMe, listJobs, type JobListItem } from "../api.js";
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
+import { workspaceField, workspaceInUse, workspaceLines } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { formatUsagePanel } from "../ui/usage.js";
 import { canBrowse, openTabsBrowser, toPanelJob } from "./browse.js";
@@ -31,10 +32,11 @@ export async function cmdCredits(args: string[]): Promise<void> {
     recentJobs = [];
   }
 
+  const workspace = me.workspace ?? (await workspaceInUse(cfg));
   if (asJson) {
     console.log(
       JSON.stringify(
-        { usage: me.usage, resets_at: me.resets_at ?? null, recent_jobs: recentJobs },
+        { usage: me.usage, resets_at: me.resets_at ?? null, recent_jobs: recentJobs, ...workspaceField(workspace) },
         null,
         2,
       ),
@@ -56,5 +58,5 @@ export async function cmdCredits(args: string[]): Promise<void> {
     columns,
     color: ansi.enabled,
   });
-  for (const line of lines) console.log(line);
+  for (const line of [...lines, ...workspaceLines(workspace)]) console.log(line);
 }

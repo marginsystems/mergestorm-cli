@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { open, unlink, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BoxApiError, type BoxApi, type BoxRequest } from "./box-api.js";
+import { BoxApiError, MAX_TRANSFER_BYTES, type BoxApi, type BoxRequest } from "./box-api.js";
 import { describeBrowserQueue, type BrowserProgress, type BrowserTurn } from "./browser-queue.js";
 import { systemClock, withRetry, type Clock } from "./retry.js";
 
@@ -133,14 +133,14 @@ async function reserveWhenReady(
   }
 }
 
-export async function stagePreview(api: BoxApi, id: string, folder: string, signal: AbortSignal): Promise<FileHandle> {
+export async function stagePreview(api: Pick<BoxApi, "preview">, id: string, folder: string, signal: AbortSignal, maxBytes = MAX_TRANSFER_BYTES): Promise<FileHandle> {
   const path = join(tmpdir(), "preview-" + randomUUID());
   const file = await open(path, "wx+", 0o600);
   try {
     await unlink(path);
     let size = 0;
     for await (const part of api.preview(id, folder, signal)) {
-      if ((size += part.length) > 510 * 1024 ** 2) throw new Error("Compressed preview exceeds 510 MiB");
+      if ((size += part.length) > maxBytes) throw new Error("Compressed preview exceeds 510 MiB");
       await file.writeFile(part);
     }
     if (!size) throw new Error("The preview archive was empty");

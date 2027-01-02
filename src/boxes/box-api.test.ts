@@ -103,6 +103,7 @@ test("every call goes to its route with the API key", async (t) => {
   const parts: Uint8Array[] = [];
   for await (const part of api.file("b1", "a b.txt")) parts.push(part);
   assert.equal(Buffer.concat(parts).toString(), "bytes");
+  await api.inUse("b 1", new AbortController().signal);
   assert.deepEqual(calls.map((call) => `${call.method} ${call.url}`), [
     "POST /api/v1/boxes",
     "GET /api/v1/boxes",
@@ -115,6 +116,7 @@ test("every call goes to its route with the API key", async (t) => {
     "POST /api/v1/boxes/b1/http/runs/r/stop",
     "GET /api/v1/boxes/b1/http/files?pattern=dist%2F**",
     "GET /api/v1/boxes/b1/http/file?path=a+b.txt",
+    "GET /api/v1/boxes/b%201?wait=25&in_use=1",
   ]);
   for (const call of calls) {
     assert.equal(call.auth, "Bearer msk_live_test");
@@ -135,6 +137,8 @@ test("a missing object, a box that is not running and a lost box are told apart"
     [504, { error: "box_no_answer" }],
     [429, { error: "too_many_boxes" }],
     [429, { error: "box_queue_full" }],
+    [500, { error: "internal_error" }],
+    [500, { error: "box_error", message: "The disk is full." }],
   ] as const;
   let next = 0;
   const { api } = await serve(t, (_seen, res) => {
@@ -152,8 +156,21 @@ test("a missing object, a box that is not running and a lost box are told apart"
     [504, "box_no_answer", false, true],
     [429, "too_many_boxes", false, false],
     [429, "box_queue_full", false, false],
+    [500, "internal_error", false, true],
+    [500, "box_error", false, false],
   ]);
   assert.equal(errors[2]!.message, "It is over.");
+  assert.equal(errors[7]!.message, "The disk is full.");
+});
+
+test("a plain server error can be tried again, for a single answer and for a read", async (t) => {
+  const { api } = await serve(t, (_seen, res) => void res.writeHead(500, { "content-type": "text/plain" }).end("Internal Server Error"));
+  const read = async () => {
+    for await (const _frame of api.readRun("b", "r", 0));
+  };
+  for (const ask of [() => api.list(), read]) {
+    await assert.rejects(ask, (error: unknown) => error instanceof BoxApiError && error.retryable && error.message === "Mergestorm answered HTTP 500");
+  }
 });
 
 test("a refused connection can be retried and a bad key cannot", async (t) => {

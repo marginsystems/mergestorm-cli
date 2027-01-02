@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mergestormHome } from "../config.js";
-import { BoxApiError, type BoxApi } from "./box-api.js";
+import { rejectOnAbort } from "../limited-fetch.js";
+import { BoxApiError, MAX_TRANSFER_BYTES, type BoxApi } from "./box-api.js";
 import { PackStream, estimatedPackBytes, objectsToSend, snapshotsKnownHere, type PackSource } from "./pack.js";
 import { withRetry, type Clock } from "./retry.js";
 
@@ -17,6 +18,7 @@ export type SyncOptions = {
   clock: Clock;
   signal?: AbortSignal;
   say: (line: string) => void;
+  maxBytes?: number;
 };
 
 function megabytes(bytes: number): string {
@@ -54,14 +56,29 @@ async function rememberUpload(options: SyncOptions): Promise<void> {
   }
 }
 
+async function checkPackSize(pack: PackStream, signal?: AbortSignal): Promise<void> {
+  const read = async () => {
+    for await (const _ of pack);
+  };
+  try {
+    await (signal ? rejectOnAbort(signal, read()) : read());
+  } finally {
+    pack.close();
+  }
+}
+
 async function sendPack(options: SyncOptions, have: string[], sent: { bytes: number }, knownBlobs?: Set<string>): Promise<void> {
-  const { api, boxId, source, clock, signal } = options;
+  const { api, boxId, source, clock, signal, maxBytes = MAX_TRANSFER_BYTES } = options;
   const objects = await objectsToSend(source, have, signal, knownBlobs);
   const estimate = await estimatedPackBytes(source, objects, signal);
+  if (estimate > maxBytes) {
+    options.say(`checking whether about ${megabytes(estimate)} MB of source fits into one upload`);
+    await checkPackSize(new PackStream(source, objects, maxBytes), signal);
+  }
   if (estimate >= WORTH_A_LINE_BYTES) options.say(`sending about ${megabytes(estimate)} MB of source`);
   await withRetry(
     async () => {
-      const pack = new PackStream(source, objects);
+      const pack = new PackStream(source, objects, maxBytes);
       try {
         await api.sync(boxId, { snapshot: source.commit, head: source.head }, pack, signal);
       } catch (error) {
@@ -77,7 +94,8 @@ async function sendPack(options: SyncOptions, have: string[], sent: { bytes: num
 
 export async function syncSource(options: SyncOptions): Promise<number> {
   const { api, boxId, source, clock, signal } = options;
-  const { snapshots } = await withRetry(() => api.state(boxId, signal), { clock, signal });
+  const { snapshots, card } = await withRetry(() => api.state(boxId, signal), { clock, signal });
+  if (card) options.say(`GPU: ${card}`);
   const commits = new Set(snapshots.map(({ commit }) => commit));
   const sent = { bytes: 0 };
   try {

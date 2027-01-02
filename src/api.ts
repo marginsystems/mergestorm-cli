@@ -1,5 +1,5 @@
+import { MERGESTORM_CLIENT_HEADER, resolveClientHeader } from "./client-header.js";
 import { apiBase, loadConfig, resolveApiKey, resolveChatId, type Config } from "./config.js";
-import { cliVersion } from "./version.js";
 import {
   BEARER_SETTINGS_KEYS as SETTINGS_WRITABLE_KEYS,
 } from "./automation-catalog.js";
@@ -7,12 +7,14 @@ import {
   CommandError,
   REVIEW_EXIT,
   invalidKeyError,
+  missingKeyError,
   rateLimitedMessage,
   type CommandErrorCode,
   plainServerText,
 } from "./errors.js";
 import { DEFAULT_API_TIMEOUT_MS, fetchText } from "./limited-fetch.js";
 import type { MergeQueueEntryDto, MergeQueueRepoPauseDto, StackDto } from "./stack-dto.js";
+import { WORKSPACE_HEADER, checkAnswer, teamRefusal, teamRequest, type Workspace } from "./teams.js";
 
 export type {
   MergeQueueBounceDetail,
@@ -74,21 +76,7 @@ export function parseRetryAfterSeconds(input: {
   return Math.max(fromBody, fromHeader);
 }
 
-export const MERGESTORM_CLIENT_HEADER = "x-mergestorm-client";
-
-let defaultClientHeader: string | null = null;
-
-export function setDefaultClientHeader(value: string | null): void {
-  const trimmed = value?.trim() ?? "";
-  defaultClientHeader = trimmed ? trimmed : null;
-}
-
-export function resolveClientHeader(cfg: Config): string {
-  const fromConfig = cfg.client?.trim();
-  if (fromConfig) return fromConfig;
-  if (defaultClientHeader) return defaultClientHeader;
-  return `mergestorm-cli/${cliVersion()}`;
-}
+export { MERGESTORM_CLIENT_HEADER, resolveClientHeader, setDefaultClientHeader } from "./client-header.js";
 
 export async function apiFetch(
   cfg: Config,
@@ -96,21 +84,17 @@ export async function apiFetch(
   init: ApiFetchInit = {},
 ): Promise<ApiFetchResult> {
   const key = resolveApiKey(cfg);
-  if (!key) {
-    throw new CommandError(
-      "No API key. Run `mergestorm login` (agents: `mergestorm login --start`, then `--finish`) or set MERGESTORM_API_KEY.",
-      1,
-      "missing_api_key",
-    );
-  }
+  if (!key) throw missingKeyError();
   const { json, timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: userSignal, ...rest } = init;
   const chatId = resolveChatId(cfg);
   const normalizedExtra = new Headers(rest.headers);
+  const team = await teamRequest(cfg, route);
   const hasExplicitClient = normalizedExtra.has(MERGESTORM_CLIENT_HEADER);
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key}`,
     ...(chatId ? { "x-mergestorm-chat-id": chatId } : {}),
     ...(!hasExplicitClient ? { [MERGESTORM_CLIENT_HEADER]: resolveClientHeader(cfg) } : {}),
+    ...team.headers,
   };
   for (const [headerName, headerValue] of normalizedExtra.entries()) {
     if (headerName === "authorization") headers.Authorization = headerValue;
@@ -132,6 +116,9 @@ export async function apiFetch(
   if (res.status === 401) {
     throw invalidKeyError();
   }
+  const refusal = teamRefusal(cfg, res.status, parsed);
+  if (refusal) throw refusal;
+  await checkAnswer(cfg, team, { ok: res.ok, workspace: res.headers.get(WORKSPACE_HEADER) });
   const retryAfterSeconds = parseRetryAfterSeconds({
     header: res.headers.get("retry-after"),
     body: parsed,
@@ -151,7 +138,7 @@ export async function devicePost(
 ): Promise<{ status: number; body: any }> {
   const { res, text } = await fetchText(`${base}${route}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", [MERGESTORM_CLIENT_HEADER]: resolveClientHeader() },
     body: JSON.stringify(json),
     signal: opts.signal,
   }, opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS);
@@ -183,6 +170,7 @@ export function accountLabel(account: AccountIdentity | null | undefined): strin
 
 export type MeResponse = {
   account?: AccountIdentity;
+  workspace?: Workspace;
   key: { prefix: string; name: string; created_at: string; last_used_at: string | null };
   plan_key: string;
   plan_label_key?: string;
@@ -356,15 +344,17 @@ export const REPO_SETTINGS_SWITCH_KEYS = [
   "merge_queue_merge_commits",
   "issue_review_enabled",
   "issue_auto_review_enabled",
+  "comment_requests_from_writers",
 ] as const;
 
-export const REPO_SETTINGS_KEYS = [...REPO_SETTINGS_SWITCH_KEYS, "merge_queue_batch_size", "merge_queue_lands_alone_paths"] as const;
+export const REPO_SETTINGS_KEYS = [...REPO_SETTINGS_SWITCH_KEYS, "merge_queue_batch_size", "merge_queue_lands_alone_paths", "vortex_review_language"] as const;
 
 export type RepoSettingsKey = (typeof REPO_SETTINGS_KEYS)[number];
 
 type RepoSettingsValues = Record<(typeof REPO_SETTINGS_SWITCH_KEYS)[number], boolean | null> & {
   merge_queue_batch_size: number | null;
   merge_queue_lands_alone_paths: string[] | null;
+  vortex_review_language: import("./automation-catalog.js").BearerSettingsValues["vortex_review_language"] | null;
 };
 
 export type RepoSettings = { owner: string; repo: string } & RepoSettingsValues;
@@ -426,11 +416,12 @@ export async function patchRepoSettings(
  */
 export async function getSettings(
   cfg?: Config,
-  opts?: { timeoutMs?: number; signal?: AbortSignal },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; repository?: { owner: string; repo: string } },
 ): Promise<SettingsResponse | null> {
   const resolved = cfg ?? (await loadConfig());
+  const repository = opts?.repository ? `?${new URLSearchParams(opts.repository).toString()}` : "";
   try {
-    const { status, body } = await apiFetch(resolved, "/api/v1/settings", {
+    const { status, body } = await apiFetch(resolved, `/api/v1/settings${repository}`, {
       timeoutMs: opts?.timeoutMs,
       signal: opts?.signal,
     });

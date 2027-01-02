@@ -1,6 +1,7 @@
 import { apiFetch, listJobs, type ThreadDetail } from "../api.js";
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
+import { workspaceField, workspaceInUse, workspaceLines } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { present } from "../ui/present.js";
 import { showLinePanel } from "../ui/line-tabs.js";
@@ -27,9 +28,10 @@ export async function cmdJobs(
   const limit = nArg ? Number.parseInt(nArg, 10) : 10;
   const cfg = await loadConfig();
   const items = await listJobs(limit, cfg);
+  const workspace = await workspaceInUse(cfg);
 
   if (asJson) {
-    const text = JSON.stringify({ items }, null, 2);
+    const text = JSON.stringify({ items, ...workspaceField(workspace) }, null, 2);
     if (opts.mode === "shell") {
       await present("Jobs", text.split("\n"));
       return;
@@ -43,6 +45,7 @@ export async function cmdJobs(
       "",
       `  ${ansi.brightGreen("review")}  submit a diff`,
       `  ${ansi.brightGreen("usage")}   Status / Usage / Jobs tabs`,
+      ...workspaceLines(workspace),
     ]);
     return;
   }
@@ -64,6 +67,7 @@ export async function cmdJobs(
     ansi.dim(fmt(header)),
     ...rows.map((r) => fmt(r)),
     ansi.dim("  branches: `branches` · full history: https://mergestorm.ai/settings#api"),
+    ...workspaceLines(workspace),
   ]);
 }
 

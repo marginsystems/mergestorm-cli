@@ -3,7 +3,7 @@ import { test, describe } from "node:test";
 import { CommandError, REVIEW_EXIT } from "../errors.js";
 import { createPrs, createPrsOnRepository, findOpenPrNumber, GraphqlBlockedError, type GhResult, type GithubApi, type GraphqlRunner } from "../gh.js";
 import { type StackMeta } from "../stack-meta.js";
-import { assertMayParentOntoRegistered, buildStackListLines, cmdStack, cmdStackStatus, cmdStackWatch, cmdStackCreate, cmdStackSet, cmdStackPublish, cmdStackSubmit, openStackWatch, findRegisteredParent, openPolicyPatch, parseAdoptTarget, parseStackAdoptArgs, parseStackCreateArgs, parseStackPublishArgs, parseStackResetArgs, parseStackSetArgs, parseStackSubmitArgs, requireStackId, stackPolicyLabels, stackRepairLine, stackSetSummary, stackShapeLine, type StackSubmitDeps, type StackCreateDeps, cmdStackWait } from "./stack.js";
+import { assertMayParentOntoRegistered, buildStackListLines, cmdStack, cmdStackStatus, cmdStackWatch, cmdStackCreate, cmdStackSet, cmdStackPublish, cmdStackSubmit, openStackWatch, findRegisteredParent, issueReviewModeFor, openPolicyPatch, parseAdoptTarget, parseStackAdoptArgs, parseStackCreateArgs, parseStackPublishArgs, parseStackResetArgs, parseStackSetArgs, parseStackSubmitArgs, requireStackId, stackPolicyLabels, stackRepairLine, stackSetSummary, stackShapeLine, type StackSubmitDeps, type StackCreateDeps, cmdStackWait } from "./stack.js";
 import { type IssueReviewStatus, type StackDto, type StackPublication, type StackPublicationRequest } from "../api.js";
 import { type RunStackWatchOptions, type StackWatchLoopResult } from "../stack-watch-loop.js";
 import { publishBranchServerSide, type ServerPublishInput, type ServerPublishResult } from "../server-publish.js";
@@ -16,6 +16,9 @@ import { StackWatchError, StackWatchTimeoutError, type StackWatchEnvelope } from
 import { STACK_WATCH_NOT_DONE_SENTENCE, stackWatchBackgroundCommand, stackWatchObligation } from "../stack-watch-obligation.js";
 import { encodeCiFailureSeen } from "../stack-blockers.js";
 import { stackVerdict } from "../stack-verdict.js";
+import { ACME, GLOBEX, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { loadConfig } from "../config.js";
+import { withTeam } from "../team-choice.js";
 
 const SAMPLE_META: StackMeta = {
   version: 2,
@@ -2740,4 +2743,26 @@ describe("stack-watch", { concurrency: false }, () => {
       `POST /api/v1/stacks/${stackId}/sync`,
     ]);
   });
+});
+
+test("stack list says which team it lists, in the text and the JSON", async (t) => {
+  await signedIn(t);
+  teamServer(t, { answer: () => ({ body: { stacks: [] } }) });
+  await withTeam("Acme", async () => {
+    assert.match(await printed(() => cmdStack(["list"])), /Team {2}Acme \(member\)/);
+    assert.deepEqual(JSON.parse(await printed(() => cmdStack(["list", "--json"]))), { stacks: [], workspace: { type: "team", ...ACME } });
+  });
+});
+
+test("the issue review mode of an older server is read in the account that has the repository", async (t) => {
+  await signedIn(t);
+  const calls = teamServer(t, {
+    ownerOf: ({ route }) => (route.includes("owner=acme") ? GLOBEX.id : null),
+    answer: ({ route }) => {
+      if (route.includes("review-mode")) return { status: 404, body: {} };
+      return { body: route.endsWith("/repos") ? { repos: [] } : { issue_review_enabled: true, issue_auto_review_enabled: true } };
+    },
+  });
+  assert.equal(await issueReviewModeFor(await loadConfig(), "acme", "app"), "auto");
+  assert.equal(calls.at(-1)?.team, GLOBEX.id);
 });

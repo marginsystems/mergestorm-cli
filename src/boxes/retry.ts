@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { BoxApiError } from "./box-api.js";
 
 export type Clock = {
@@ -23,6 +24,11 @@ export const systemClock: Clock = {
       }, ms);
       signal?.addEventListener("abort", onAbort, { once: true });
     }),
+};
+
+export const backgroundClock: Clock = {
+  now: systemClock.now,
+  sleep: (ms, signal) => delay(ms, undefined, { ref: false, signal }),
 };
 
 export const GIVE_UP_MS = 180_000;

@@ -2,6 +2,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { listThreads, type ThreadListItem } from "../api.js";
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
+import { workspaceField, workspaceInUse, workspaceLabel, workspaceLines } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { present } from "../ui/present.js";
 import { selectFromList } from "../ui/select.js";
@@ -54,9 +55,10 @@ export async function cmdBranches(
   const limit = nArg ? Number.parseInt(nArg, 10) : 20;
   const cfg = await loadConfig();
   const items = await listThreads(limit, cfg);
+  const workspace = await workspaceInUse(cfg);
 
   if (asJson) {
-    const text = JSON.stringify({ items }, null, 2);
+    const text = JSON.stringify({ items, ...workspaceField(workspace) }, null, 2);
     if (opts.mode === "shell") {
       await present("Branches", text.split("\n"));
       return;
@@ -69,17 +71,18 @@ export async function cmdBranches(
       `  ${ansi.bold("No reviewed branches yet")}`,
       "",
       `  ${ansi.brightGreen("review")}  submit a diff on this branch`,
+      ...workspaceLines(workspace),
     ]);
     return;
   }
 
   if (!input.isTTY || !output.isTTY) {
-    await present("Branches", formatBranchTableLines(items));
+    await present("Branches", [...formatBranchTableLines(items), ...workspaceLines(workspace)]);
     return;
   }
 
   const picked = await selectFromList({
-    title: "Recently reviewed branches",
+    title: workspace?.type === "team" ? `Recently reviewed branches in ${workspaceLabel(workspace)}` : "Recently reviewed branches",
     items,
     render: (item) => formatBranchRow(item),
   });

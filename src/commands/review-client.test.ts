@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { CommandError } from "../errors.js";
 import {
+  collectReviewInput,
   pollPrVortexReview,
   pollReview,
   PrReviewPollTimeoutError,
@@ -296,4 +297,42 @@ test("a checkout of a commit outside GitHub Actions is filed under that commit",
     detach(cwd);
     assert.deepEqual(reviewThread(cwd, {}), { thread: `local/${commit}`, branch: commit });
   });
+});
+
+test("git settings do not change what a review uploads, also when it starts in a subfolder", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "mg-review-settings-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const inRepo = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd });
+  const nested = join(cwd, "nested");
+  const write = (text: string) => {
+    for (const name of ["a.txt", "café.txt", "nested/b.txt"]) writeFileSync(join(cwd, name), `one\n\n${text}\n`);
+  };
+  mkdirSync(nested);
+  write("two");
+  inRepo("init", "-q", "-b", "main");
+  inRepo("add", "-A");
+  inRepo("commit", "-qm", "base");
+  inRepo("checkout", "-q", "-b", "feature");
+  write("three");
+  inRepo("commit", "-qam", "change");
+  const upload = async () => {
+    const input = await collectReviewInput("main", "HEAD", nested);
+    assert.ok(input);
+    return { diff: input.diff, files: input.files };
+  };
+  const plain = await upload();
+  for (const [key, value] of [
+    ["color.ui", "always"], ["color.diff", "always"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"],
+    ["diff.srcPrefix", "x/"], ["diff.dstPrefix", "y/"], ["diff.relative", "true"],
+    ["diff.suppressBlankEmpty", "true"], ["core.quotePath", "true"],
+  ] as const) {
+    await t.test(`${key}=${value}`, async (setting) => {
+      inRepo("config", key, value);
+      setting.after(() => inRepo("config", "--unset", key));
+      assert.deepEqual(await upload(), plain);
+    });
+  }
+  assert.deepEqual(plain.files.map((file) => file.path), ["a.txt", "café.txt", "nested/b.txt"]);
+  for (const name of ["a.txt", "café.txt", "nested/b.txt"]) assert.ok(plain.diff.split("\n").includes(`+++ b/${name}`), name);
 });

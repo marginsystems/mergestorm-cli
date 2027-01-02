@@ -89,6 +89,24 @@ test("a wait for an NVIDIA machine says that it can be long", async () => {
   assert.deepEqual([said, stopped], [["waiting for an NVIDIA machine; when AWS has none free this can take a while"], []]);
 });
 
+test("the GPU time left is said once, before the wait, and only when the server sends it", async () => {
+  const gpu = { remaining_minutes: 12, limit_minutes: 180, shared: false, resets_at: "2026-12-24T00:00:00.000Z" };
+  const ready = box({ machine: "nvidia", state: "running", waiting_for: null });
+  const nvidia = { ...WORKSPACE, machine: "nvidia" } as const;
+  const queued = setup([box({ machine: "nvidia", waiting_for: "nvidia", gpu }), box({ machine: "nvidia", waiting_for: "nvidia" }), ready]);
+  await queued.start(600, nvidia);
+  assert.deepEqual(queued.said, [
+    "12 of 180 GPU minutes left today; the machine stops when they run out",
+    "waiting for an NVIDIA machine; when AWS has none free this can take a while",
+  ]);
+  const shared = setup([{ ...ready, gpu: { ...gpu, limit_minutes: 27, shared: true } }]);
+  await shared.start(600, nvidia);
+  assert.deepEqual(shared.said, ["12 of 27 GPU minutes left today for all accounts together; the machine stops when they run out"]);
+  const older = setup([ready]);
+  await older.start(600, nvidia);
+  assert.deepEqual(older.said, []);
+});
+
 test("a server that answers an NVIDIA request with another machine gets it back", async () => {
   for (const other of [box({ state: "running" }), box({ machine: "linux" })]) {
     const { start, stopped, waits } = setup([other]);
@@ -116,8 +134,23 @@ test("a box that ends while it waits says why", async () => {
   await assert.rejects(start(), /ended before it was ready \(server_lost\)/);
 });
 
-test("a box that ends for lack of minutes or at the spend cap says what to do", async () => {
+test("a box that ends for lack of minutes or at the spend limit says what to do", async () => {
   const ending = (end_reason: string) => setup([box({ state: "ended", end_reason })]).start();
   await assert.rejects(ending("balance"), /No Surge minutes left\. Buy minutes/);
-  await assert.rejects(ending("cap"), /spend cap is reached\. Raise it/);
+  await assert.rejects(ending("cap"), /spend limit is reached\. Raise it on the Cloud page: https:\/\/mergestorm\.ai\/dashboard\?view=cloud$/);
+});
+
+test("a box that a limit or a rule ended says so in words", async () => {
+  const words = {
+    gpu_daily_limit: "today's GPU time is used up",
+    gpu_usage_unavailable: "GPU usage could not be read for a while",
+    max_age: "it reached the longest time a machine may run (3 hours with an NVIDIA GPU, 8 hours without)",
+    nvidia_off: "NVIDIA machines were turned off",
+    suspended: "Mergestorm Cloud is suspended on this account. Write to contact@mergestorm.ai",
+    unmetered_revoked: "this account has no access to NVIDIA machines any more",
+  };
+  for (const [end_reason, text] of Object.entries(words)) {
+    const { start } = setup([box({ state: "ended", end_reason })]);
+    await assert.rejects(start(), (error: unknown) => error instanceof NoBoxError && error.message === `The box ended before it was ready: ${text}.`);
+  }
 });

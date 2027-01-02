@@ -10,6 +10,8 @@ export type BoxSlots = 2 | 4;
 export type BoxMachine = "linux" | "nvidia";
 export type BoxRequest = { workspace_key: string; label: string; size: BoxSlots; machine?: BoxMachine };
 
+export type GpuLeft = { remaining_minutes: number; limit_minutes: number; shared: boolean; resets_at: string };
+
 export type Box = {
   id: string;
   workspace_key: string;
@@ -20,10 +22,13 @@ export type Box = {
   waiting_for: "server" | "slot" | "nvidia" | null;
   requested_at: string;
   end_reason: string | null;
+  surge_minutes?: number | null;
+  billing_hold?: "balance" | "cap" | null;
+  gpu?: GpuLeft;
 };
 
 export type BoxSnapshot = { commit: string; tree: string };
-export type BoxState = { snapshots: BoxSnapshot[]; runs: string[] };
+export type BoxState = { snapshots: BoxSnapshot[]; runs: string[]; card?: string | null };
 export type BoxRun = { id: string; state: string };
 export type BoxFile = { path: string; size: number; mode: number | string };
 
@@ -36,15 +41,20 @@ export type RunRequest = {
   env: Record<string, string>;
   setup: SetupChoice;
   timeout_seconds: number;
+  snapshot?: string;
+  fetch?: boolean;
 };
 
 export const LONG_POLL_SECONDS = 25;
+export const MAX_TRANSFER_BYTES = 510 * 1024 ** 2;
 const ROUTE = "/api/v1/boxes";
 const BROWSER_QUEUE = `${ROUTE}/browser-queue`;
 const CALL_TIMEOUT_MS = 30_000;
+const IN_USE_TIMEOUT_MS = 10_000;
 const SILENCE_LIMIT_MS = (LONG_POLL_SECONDS + 20) * 1000;
 const UNPACK_LIMIT_MS = 300_000;
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const MACHINE_ERROR = "box_error";
 
 export class BoxApiError extends Error {
   readonly status: number;
@@ -66,6 +76,7 @@ export class BoxApiError extends Error {
   }
 
   get retryable(): boolean {
+    if (this.status === 500) return this.code !== MACHINE_ERROR;
     return !this.queueFull && (this.status === 0 || RETRYABLE_STATUSES.has(this.status));
   }
 }
@@ -120,10 +131,10 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
   const sharedRoute = (id: string) => `${boxRoute(id)}/http/browser/shared`;
   const runRoute = (id: string, run: string) => `${boxRoute(id)}/http/runs/${encodeURIComponent(run)}`;
 
-  async function call<T>(method: "GET" | "POST", route: string, signal?: AbortSignal, json?: unknown, waitSeconds = 0): Promise<T> {
+  async function call<T>(method: "GET" | "POST", route: string, signal?: AbortSignal, json?: unknown, waitSeconds = 0, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
     let answer;
     try {
-      answer = await apiFetch(cfg, route, { method, signal, timeoutMs: CALL_TIMEOUT_MS + waitSeconds * 1000, ...(json !== undefined ? { json } : {}) });
+      answer = await apiFetch(cfg, route, { method, signal, timeoutMs: timeoutMs + waitSeconds * 1000, ...(json !== undefined ? { json } : {}) });
     } catch (error) {
       if (signal?.aborted || isCommandErrorCode(error, "auth_invalid") || isCommandErrorCode(error, "missing_api_key")) throw error;
       throw connectionError(error);
@@ -233,6 +244,9 @@ export function createBoxApi(cfg: Config, options: { silenceLimitMs?: number; un
     },
     async get(id: string, waitSeconds: number, signal?: AbortSignal): Promise<Box> {
       return (await call<{ box: Box }>("GET", `${boxRoute(id)}?wait=${waitSeconds}`, signal, undefined, waitSeconds)).box;
+    },
+    async inUse(id: string, signal: AbortSignal): Promise<Box> {
+      return (await call<{ box: Box }>("GET", `${boxRoute(id)}?wait=${LONG_POLL_SECONDS}&in_use=1`, signal, undefined, LONG_POLL_SECONDS, IN_USE_TIMEOUT_MS)).box;
     },
     async stop(id: string, signal?: AbortSignal): Promise<Box> {
       return (await call<{ box: Box }>("POST", `${boxRoute(id)}/stop`, signal)).box;

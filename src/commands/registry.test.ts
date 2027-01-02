@@ -7,6 +7,7 @@ import { REPO_SETTINGS_KEYS } from "../api.js";
 import { BEARER_SETTINGS } from "../automation-catalog.js";
 import { loadConfig, saveAccount, useAccount } from "../config.js";
 import { CommandError } from "../errors.js";
+import { signedIn } from "../team-server.testkit.js";
 import {
   COMMAND_REGISTRY,
   dispatchCommand,
@@ -135,4 +136,60 @@ test("the settings usage names every settings flag, and every one a repository c
     assert.ok(all.has(flag), flag);
     if ((REPO_SETTINGS_KEYS as readonly string[]).includes(key)) assert.ok(repo.has(flag), `${flag} with --repo`);
   }
+});
+
+test("the settings usage shows the review language flag in short form for the account and a repository", () => {
+  const usage = findCommand("settings")!.usage;
+  const split = usage.findIndex((line) => line.includes("--repo <owner>"));
+  const account = usage.slice(0, split).join("\n");
+  const repo = usage.slice(split).join("\n");
+  assert.match(account, /\[--review-language <code>\] {2}Language of Vortex review comments, summaries and suggested fixes on GitHub.*\(default en\)/);
+  assert.match(account, /Your code stays unchanged; translated reviews use some extra credits/);
+  assert.match(repo, /\[--review-language <code>\|inherit\]/);
+  for (const line of usage.filter((entry) => entry.includes("--review-language"))) {
+    assert.ok(line.length <= 200, line);
+    assert.doesNotMatch(line, /en\|ar/);
+  }
+});
+
+function probe(t: { after: (fn: () => void) => void }, personalOnly: boolean): (string | undefined)[] {
+  const seen: (string | undefined)[] = [];
+  COMMAND_REGISTRY.push({
+    name: "probe-team",
+    summary: "test",
+    usage: [],
+    ...(personalOnly ? { personalOnly: true as const } : {}),
+    async run() {
+      const team = (await loadConfig()).team;
+      seen.push(team && "name" in team ? team.name : undefined);
+    },
+  });
+  t.after(() => {
+    COMMAND_REGISTRY.splice(COMMAND_REGISTRY.findIndex((c) => c.name === "probe-team"), 1);
+  });
+  return seen;
+}
+
+test("dispatchCommand runs a command in the --team named anywhere, which beats the one before the command and the variable", async (t) => {
+  await signedIn(t);
+  process.env.MERGESTORM_TEAM = "Env";
+  const seen = probe(t, false);
+  await dispatchCommand("probe-team", ["x", "--team", "Acme"], { mode: "shell" });
+  await dispatchCommand("probe-team", [], { mode: "oneshot", team: "Globex" });
+  await dispatchCommand("probe-team", ["--team=Acme"], { mode: "oneshot", team: "Globex" });
+  await dispatchCommand("probe-team", [], { mode: "oneshot" });
+  assert.deepEqual(seen, ["Acme", "Globex", "Acme", "Env"]);
+});
+
+test("a personal command refuses --team and ignores MERGESTORM_TEAM", async (t) => {
+  await signedIn(t);
+  process.env.MERGESTORM_TEAM = "Env";
+  const seen = probe(t, true);
+  await dispatchCommand("probe-team", [], { mode: "oneshot" });
+  assert.deepEqual(seen, [undefined]);
+  await assert.rejects(
+    dispatchCommand("probe-team", ["--team", "Acme"], { mode: "oneshot" }),
+    (err: unknown) => err instanceof CommandError && err.code === "usage" && /always uses your own account/.test(err.message),
+  );
+  assert.deepEqual(COMMAND_REGISTRY.filter((c) => c.personalOnly && c.name !== "probe-team").map((c) => c.name).sort(), ["account", "box", "login", "logout", "memory", "run"]);
 });

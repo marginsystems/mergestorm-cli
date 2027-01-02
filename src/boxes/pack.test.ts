@@ -88,6 +88,23 @@ test("a pack git cannot make fails instead of ending early", async (t) => {
   assert.match(stream.failure?.message ?? "", /git pack-objects failed/);
 });
 
+test("a pack over the limit fails at the limit and ends its git process", async (t) => {
+  const root = repo(t);
+  writeFileSync(path.join(root, "noise.bin"), randomBytes(4_000_000));
+  git(root, ["add", "-A"]);
+  git(root, ["commit", "-qm", "first"]);
+  const snapshot = await capture(t, root);
+  const stream = new PackStream(snapshot, await objectsToSend(snapshot, []), 1_000_000);
+  let received = 0;
+  await assert.rejects(async () => {
+    for await (const part of stream) received += part.length;
+  }, /^Error: the source to send is larger than 510 MiB/);
+  assert.ok(received > 0 && received <= 1_000_000, String(received));
+  assert.equal(stream.bytes, received);
+  assert.match(stream.failure?.message ?? "", /larger than 510 MiB/);
+  await noGitChildren();
+});
+
 function gitChildren(): string[] {
   const listed = spawnSync("ps", ["-A", "-o", "ppid=,stat=,command="], { encoding: "utf8" }).stdout.split("\n");
   return listed.filter((line) => {

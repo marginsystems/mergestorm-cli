@@ -6,9 +6,18 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { BrowserCleanupError, createBrowserClient } from "./browser.js";
 import { encodeFrame, STATUS_FRAME } from "./frames.js";
+
+async function until(done: () => boolean): Promise<void> {
+  const end = Date.now() + 10_000;
+  while (!done()) {
+    assert.ok(Date.now() < end, `nothing came of ${done}`);
+    await pause(5);
+  }
+}
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), "browser-client-"));
@@ -26,7 +35,8 @@ async function fixture(t: TestContext) {
   await writeFile(join(cwd, "index.html"), "hello");
   git("add", ".");
   git("commit", "-qm", "first");
-  const requests: { box: string; route: string; input: Record<string, unknown> }[] = [];
+  const requests: { box: string; route: string; input: Record<string, unknown>; held: boolean }[] = [];
+  const held = new Set<string>();
   const turns: { action: string; ticket: string; after?: string }[] = [];
   const state = {
     renderer: "Mesa", deny: false, code: 0, failStop: false, failClose: false, failImport: false,
@@ -35,6 +45,12 @@ async function fixture(t: TestContext) {
   };
   let next = 0;
   const server = createServer(async (req, res) => {
+    const { pathname, searchParams } = new URL(req.url!, "http://localhost");
+    if (searchParams.has("in_use")) {
+      const id = pathname.split("/").at(-1)!;
+      held.add(id);
+      return void res.on("close", () => held.delete(id));
+    }
     const [, box = "", path = ""] = /^\/api\/v1\/boxes(?:\/([^/]+)\/(?:http\/)?([^?]*))?/.exec(req.url!)!;
     const route = !box && req.method === "GET" ? "list" : path;
     const body: Buffer[] = [];
@@ -44,7 +60,7 @@ async function fixture(t: TestContext) {
       : body.length && route !== "sync" ? JSON.parse(Buffer.concat(body).toString()) : {};
     const send = (value: unknown, status = 200) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
     if (req.url === "/api/v1/boxes/nvidia-eligibility") {
-      requests.push({ box, route: `${req.method} eligibility`, input });
+      requests.push({ box, route: `${req.method} eligibility`, input, held: false });
       return send(state.preflight.body, state.preflight.status);
     }
     if (req.url === "/api/v1/boxes/browser-queue") {
@@ -58,7 +74,8 @@ async function fixture(t: TestContext) {
         },
       });
     }
-    requests.push({ box, route, input });
+    if (route === "sync") await until(() => held.has(box));
+    requests.push({ box, route, input, held: held.has(box) });
     if (route === "list") return send({ boxes: [] });
     if (!box && state.deny && input.machine === "nvidia") return send({ error: "gpu_daily_limit", message: "GPU allowance exhausted" }, 403);
     if (!box) return send({ box: { ...input, state: "running", id: String(++next) } });
@@ -83,12 +100,26 @@ async function fixture(t: TestContext) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const apiBase = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   const client = createBrowserClient({ apiKey: "test", apiBase, ignoreEnv: true });
-  return { cwd, client, requests, state, turns };
+  return { cwd, client, requests, state, turns, held };
 }
+
+test("a machine counts as in use from the upload until its browser is open or has failed", { timeout: 20_000 }, async t => {
+  const { cwd, client, requests, state, held } = await fixture(t);
+  const open = () => client.open({ cwd, folder: "dist", command: "build" }, new AbortController().signal, () => {});
+  const { boxId } = await open();
+  const used = requests.filter(r => r.box === boxId).slice(requests.findIndex(r => r.route === "sync"));
+  assert.ok(used.some(r => r.route === "browser/open"));
+  assert.ok(used.every(r => r.held));
+  await until(() => held.size === 0);
+  state.code = 12;
+  await assert.rejects(open(), /exited with 12/);
+  await until(() => held.size === 0);
+});
 
 test("two opens at one checkout have independent keys and snapshots, with no sync on input", async t => {
   const { cwd, client, requests, turns } = await fixture(t);
-  const open = () => client.open({ cwd, folder: "dist", command: "build", setup: false }, new AbortController().signal, () => {});
+  const page = { path: "/game.html?level=2", cross_origin_isolated: true };
+  const open = () => client.open({ cwd, folder: "dist", ...page, command: "build", setup: false }, new AbortController().signal, () => {});
   const a = await open();
   await writeFile(join(cwd, "index.html"), "changed");
   const b = await open();
@@ -100,6 +131,7 @@ test("two opens at one checkout have independent keys and snapshots, with no syn
   assert.equal(route("sync").length, 2);
   const [first, second] = route("browser/open");
   assert.equal(first.input.folder, "game/dist");
+  assert.deepEqual([first.input.path, first.input.cross_origin_isolated], [page.path, true]);
   assert.notEqual(first.input.session, second.input.session);
   assert.equal(route("browser/capture")[0].input.session, first.input.session);
   assert.equal(route("browser/capture")[0].input.operation_id, "input-0001");
@@ -217,6 +249,18 @@ for (const preparation of [{ command: "build" }, { setup: "install" }]) {
     assert.deepEqual(requests, []);
   });
 }
+
+test("a page or isolation that does not belong to a folder fails before requesting any machine", async t => {
+  const { cwd, client, requests } = await fixture(t);
+  const url = "https://game.example/";
+  for (const target of [
+    { url, path: "/" }, { url, cross_origin_isolated: true }, { folder: "dist", path: "game.html" }, { folder: "dist", path: "" },
+    { folder: "dist", path: "//host/x" }, { folder: "dist", path: "/\\host" }, { folder: "dist", path: "/" + "x".repeat(2048) },
+  ]) {
+    await assert.rejects(client.open({ cwd, ...target }, new AbortController().signal, () => {}), /need a folder, and path starts with one \//);
+  }
+  assert.deepEqual(requests, []);
+});
 
 test("an empty export releases Linux without requesting a GPU host", async t => {
   const { cwd, client, requests, state } = await fixture(t);

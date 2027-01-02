@@ -1,10 +1,11 @@
 import { listMergeQueueEntries, readMergeQueue, type MergeQueueEntryDto } from "../api.js";
-import { loadConfig } from "../config.js";
+import { loadConfig, type Config } from "../config.js";
 import { cancelMergeQueueEntry, enqueueStack, moveStackToQueueFront, pauseOverQueuedStack } from "../merge-queue-api.js";
 import { ownPrInWaitReason } from "../queue-wait-reason.js";
 import { CommandError } from "../errors.js";
 import { queueEntryNote } from "../stack-queue-wait.js";
 import { mergeQueueBounceLabel } from "../stack-dto.js";
+import { inTeam, listTeams, workspaceField, workspaceInUse, workspaceLines, type Team, type Workspace } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { runLineTabsBrowser } from "../ui/line-tabs.js";
 import { present } from "../ui/present.js";
@@ -145,8 +146,9 @@ export function buildQueueListWithAdvice(entries: readonly MergeQueueEntryDto[],
 async function listQueue(asJson: boolean, deps: QueueCmdDeps = {}): Promise<void> {
   const cfg = await loadConfig();
   const { entries, pauses } = await readMergeQueue(cfg);
+  const workspace = await workspaceInUse(cfg);
   if (asJson) {
-    console.log(JSON.stringify({ entries, pauses }, null, 2));
+    console.log(JSON.stringify({ entries, pauses, ...workspaceField(workspace) }, null, 2));
     return;
   }
   const browse = deps.canBrowse ?? canBrowse;
@@ -155,11 +157,11 @@ async function listQueue(asJson: boolean, deps: QueueCmdDeps = {}): Promise<void
   if (browseable) {
     const runBrowser = deps.runLineTabsBrowser ?? runLineTabsBrowser;
     await runBrowser({
-      tabs: [{ id: "queue", label: "Queue", lines }],
+      tabs: [{ id: "queue", label: "Queue", lines: [...workspaceLines(workspace), ...lines] }],
     });
     return;
   }
-  await present("Merge queue", lines);
+  await present("Merge queue", [...lines, ...workspaceLines(workspace)]);
 }
 
 async function addQueue(args: string[], asJson: boolean): Promise<void> {
@@ -192,19 +194,44 @@ async function addQueue(args: string[], asJson: boolean): Promise<void> {
   ]);
 }
 
+type OwnQueue = { cfg: Config; entries: MergeQueueEntryDto[] };
+
+async function queueWith(requested: string, cfg: Config): Promise<OwnQueue> {
+  const own = { cfg, entries: await listMergeQueueEntries(cfg) };
+  const has = ({ entries }: OwnQueue) => entries.some(({ id, stackId }) => id === requested || stackId === requested);
+  if (has(own) || (cfg.team && cfg.team.source !== "saved")) return own;
+  for (const team of await listTeams(cfg).catch((): Team[] => [])) {
+    const inThisTeam = inTeam(cfg, team.id);
+    const theirs = await listMergeQueueEntries(inThisTeam).then((entries) => ({ cfg: inThisTeam, entries }), () => null);
+    if (theirs && has(theirs)) return theirs;
+  }
+  return own;
+}
+
+async function teamChanged(cfg: Config): Promise<Workspace | null> {
+  const workspace = await workspaceInUse(cfg);
+  return workspace?.type === "team" ? workspace : null;
+}
+
+function withWorkspace(body: unknown, workspace: Workspace | null): unknown {
+  return typeof body === "object" && body !== null ? { ...body, ...workspaceField(workspace) } : body;
+}
+
 async function frontQueue(args: string[], asJson: boolean): Promise<void> {
   const usage = "usage: mergestorm queue front <entry-id|stack-id> [--json]";
   const requested = requireIdentifier(args[0], usage);
   if (args.length > 1) throw new CommandError(usage, 2, "usage");
-  const cfg = await loadConfig();
-  const stackId = resolveQueueStackId(requested, await listMergeQueueEntries(cfg));
+  const { cfg, entries } = await queueWith(requested, await loadConfig());
+  const stackId = resolveQueueStackId(requested, entries);
   const body = await moveStackToQueueFront(stackId, cfg);
+  const team = await teamChanged(cfg);
   if (asJson) {
-    console.log(JSON.stringify(body, null, 2));
+    console.log(JSON.stringify(withWorkspace(body, team), null, 2));
     return;
   }
   await present("Merge queue", [
     ansi.brightGreen(`  Moved ${stackId} to the front of the merge queue. It is tested next, by itself`),
+    ...workspaceLines(team),
   ]);
 }
 
@@ -220,12 +247,12 @@ async function removeQueue(args: string[], asJson: boolean): Promise<void> {
       "usage",
     );
   }
-  const cfg = await loadConfig();
-  const entries = await listMergeQueueEntries(cfg);
+  const { cfg, entries } = await queueWith(requested, await loadConfig());
   const entryId = resolveQueueEntryId(requested, entries);
   const body = await cancelMergeQueueEntry(entryId, cfg);
+  const team = await teamChanged(cfg);
   if (asJson) {
-    console.log(JSON.stringify(body, null, 2));
+    console.log(JSON.stringify(withWorkspace(body, team), null, 2));
     return;
   }
   const cancelRequested =
@@ -237,6 +264,7 @@ async function removeQueue(args: string[], asJson: boolean): Promise<void> {
           `  Cancel requested for ${entryId}: it is merging, and the queue cancels it before the merge call unless the merge already started`,
         )
       : ansi.brightGreen(`  Removed ${entryId} from the merge queue`),
+    ...workspaceLines(team),
   ]);
 }
 

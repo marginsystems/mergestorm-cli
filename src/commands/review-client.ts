@@ -16,7 +16,9 @@ import {
   git,
   parseGithubOriginRepo,
   repoRoot,
+  uploadDiffArgs,
 } from "../git.js";
+import { pinAnswered } from "../teams.js";
 import type { ReviewJobRow } from "../ui/job-envelope.js";
 
 export const REVIEW_POLL_INTERVAL_MS = 2_000;
@@ -102,8 +104,7 @@ export async function collectReviewInput(
       const specs = names.map(
         (name) => `:(literal)${relative(canonicalCwd, join(root, name))}`,
       );
-      // Collection must not execute configured diff or text conversion helpers.
-      diff = git(["diff", "--no-ext-diff", "--no-textconv", "--end-of-options", `${base}...${head}`, "--", ...specs], cwd);
+      diff = git(uploadDiffArgs(base, head, specs), cwd);
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -268,14 +269,16 @@ export async function submitReview(
 ): Promise<SubmittedReview> {
   const explicitKey = opts.idempotencyKey?.trim() || undefined;
   let idempotencyKey = explicitKey ?? reviewIdempotencyKey(input, opts);
+  let account = cfg;
   for (let resubmits = 0; ; resubmits++) {
-    const submitted = await postReviewRequest(cfg, input, opts, {
+    const submitted = await postReviewRequest(account, input, opts, {
       diff: input.diff,
       files: input.files,
       ...(opts.swarm ? { swarm: opts.swarm } : {}),
       idempotency_key: idempotencyKey,
     });
     if (explicitKey || resubmits >= MAX_REPLAYED_JOB_RESUBMITS || !isResubmittedReplay(submitted)) return submitted;
+    account = pinAnswered(account);
     idempotencyKey = reviewIdempotencyKey(input, opts, submitted.row.job_id ?? submitted.row.id ?? null);
   }
 }

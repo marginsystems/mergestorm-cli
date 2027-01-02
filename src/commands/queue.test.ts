@@ -17,6 +17,8 @@ import {
   resolveQueueEntryId,
 } from "./queue.js";
 import { cmdStack } from "./stack.js";
+import { ACME, GLOBEX, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { withTeam } from "../team-choice.js";
 
 const stackId = "11111111-1111-4111-8111-111111111111";
 const entryId = "22222222-2222-4222-8222-222222222222";
@@ -689,4 +691,28 @@ test("queue rows with a zero bounce PR do not invent an identity", () => {
     },
   }]).join("\n"));
   assert.doesNotMatch(text, /#0|@abc1234/);
+});
+
+const ownQueue = (entries: unknown[]) => ({ entries, pauses: [] });
+
+test("queue says which team it lists, in the text and the JSON", async (t) => {
+  await signedIn(t);
+  teamServer(t, { answer: () => ({ body: ownQueue([]) }) });
+  await withTeam("Acme", async () => {
+    assert.match(await printed(() => cmdQueue([], { canBrowse: () => false })), /Team {2}Acme \(member\)/);
+    assert.deepEqual(JSON.parse(await printed(() => cmdQueue(["--json"]))), { ...ownQueue([]), workspace: { type: "team", ...ACME } });
+  });
+});
+
+test("queue rm and front find an entry or stack of the person's teams by its id", async (t) => {
+  await signedIn(t);
+  const entry = { id: "aaaaaaaa-1111-4111-8111-111111111111", stackId: "bbbbbbbb-1111-4111-8111-111111111111", state: "queued" };
+  const calls = teamServer(t, { answer: ({ method, team }) => ({ body: method === "GET" ? ownQueue(team === GLOBEX.id ? [entry] : []) : { ok: true } }) });
+  assert.match(await printed(() => cmdQueue(["rm", entry.stackId])), /Team {2}Globex Labs \(admin\)/);
+  assert.deepEqual([calls.at(-1)?.route, calls.at(-1)?.team], [`/api/v1/stacks/queue/${entry.id}/cancel`, GLOBEX.id]);
+  assert.deepEqual(JSON.parse(await printed(() => cmdQueue(["front", entry.id, "--json"]))), { ok: true, workspace: { type: "team", ...GLOBEX } });
+  assert.deepEqual([calls.at(-1)?.route, calls.at(-1)?.team], [`/api/v1/stacks/${entry.stackId}/queue-front`, GLOBEX.id]);
+  calls.length = 0;
+  await withTeam("Acme", () => printed(() => cmdQueue(["rm", entry.id])));
+  assert.ok(calls.every(({ route, team }) => route === "/api/v1/teams" || team === ACME.id));
 });

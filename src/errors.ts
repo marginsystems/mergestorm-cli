@@ -65,7 +65,16 @@ export type CommandErrorCode =
   | "resume_seam_failed"
   | "stack_closed"
   | "stack_close_failed"
-  | "agents_busy";
+  | "agents_busy"
+  | "team_choice_required"
+  | "not_team_member"
+  | "team_mfa_required"
+  | "team_sso_required"
+  | "team_sign_in_required"
+  | "team_unknown"
+  | "team_ambiguous"
+  | "teams_unavailable"
+  | "workspace_mismatch";
 
 /** Stable one-shot exit codes for machine callers of `mergestorm review`. */
 export const REVIEW_EXIT = {
@@ -85,6 +94,7 @@ export type CommandErrorExtras = {
   retryAfterSeconds?: number;
   reason?: string;
   alreadyPrinted?: boolean;
+  teams?: { id: string; name: string }[];
 };
 
 /** Thrown by command handlers; one-shot mode maps `exitCode` onto process.exitCode. */
@@ -94,6 +104,7 @@ export class CommandError extends Error {
   readonly retryAfterSeconds?: number;
   readonly reason?: string;
   readonly alreadyPrinted?: boolean;
+  readonly teams?: { id: string; name: string }[];
 
   constructor(
     message: string,
@@ -114,6 +125,7 @@ export class CommandError extends Error {
     if (extras?.alreadyPrinted) {
       this.alreadyPrinted = true;
     }
+    if (extras?.teams) this.teams = extras.teams;
   }
 }
 
@@ -150,6 +162,14 @@ export class DetachedError extends Error {
     this.name = "DetachedError";
     this.jobId = jobId;
   }
+}
+
+export function missingKeyError(): CommandError {
+  return new CommandError(
+    "No API key. Run `mergestorm login` (agents: `mergestorm login --start`, then `--finish`) or set MERGESTORM_API_KEY.",
+    1,
+    "missing_api_key",
+  );
 }
 
 export function invalidKeyError(): CommandError {

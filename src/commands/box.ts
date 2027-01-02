@@ -1,6 +1,6 @@
 import { BoxApiError, createBoxApi, type Box, type BoxApi } from "../boxes/box-api.js";
 import { findWorktree } from "../boxes/snapshot.js";
-import { boxKey } from "../boxes/workspace.js";
+import { boxesOf } from "../boxes/workspace.js";
 import { loadConfig, type Config } from "../config.js";
 import { CommandError, REVIEW_EXIT, plainServerText } from "../errors.js";
 import { boxFailureText } from "./run.js";
@@ -11,6 +11,7 @@ export const BOX_USAGE = [
 ];
 
 const VCPUS_PER_SLOT = 2;
+const HOLDS = new Map<string, string>([["balance", "no Surge minutes left"], ["cap", "spend cap reached"]]);
 
 export type BoxDeps = {
   loadConfig?: () => Promise<Config>;
@@ -31,16 +32,24 @@ export function ageLabel(requestedAt: string, now: number): string {
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+function stateLabel({ state, waiting_for, billing_hold }: Box): string {
+  if (state === "waiting" && waiting_for) return plainServerText(`waiting (${waiting_for})`);
+  if (state === "running" && billing_hold) return plainServerText(`running (${HOLDS.get(billing_hold) ?? billing_hold})`);
+  return plainServerText(state);
+}
+
 export function formatBoxes(boxes: Box[], now: number): string {
   if (boxes.length === 0) return "No boxes. `mergestorm run -- <command>` starts one.";
+  const showsUse = boxes.some((box) => box.surge_minutes !== undefined);
   const rows = [
-    ["ID", "LABEL", "STATE", "SIZE", "AGE"],
+    ["ID", "LABEL", "STATE", "SIZE", "AGE", ...(showsUse ? ["SURGE MINUTES"] : [])],
     ...boxes.map((box) => [
       plainServerText(box.id),
       plainServerText(box.label),
-      plainServerText(box.state === "waiting" && box.waiting_for ? `waiting (${box.waiting_for})` : box.state),
-      box.machine === "nvidia" ? "NVIDIA L4" : `${box.size * VCPUS_PER_SLOT} vCPU`,
+      stateLabel(box),
+      box.machine === "nvidia" ? "NVIDIA GPU" : `${box.size * VCPUS_PER_SLOT} vCPU`,
       ageLabel(box.requested_at, now),
+      ...(showsUse ? [plainServerText(String(box.surge_minutes ?? "-"))] : []),
     ]),
   ];
   const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]!.length)));
@@ -48,9 +57,7 @@ export function formatBoxes(boxes: Box[], now: number): string {
 }
 
 export async function worktreeBoxes(api: BoxApi, cwd: string): Promise<Box[]> {
-  const { root } = await findWorktree(cwd);
-  const keys = [await boxKey(root, "linux"), await boxKey(root, "nvidia")];
-  return (await api.list()).filter((box) => keys.includes(box.workspace_key));
+  return boxesOf(api, (await findWorktree(cwd)).root);
 }
 
 export type StopResult<T> = { stopped: T[]; failed: { box: T; reason: string }[] };
@@ -77,7 +84,7 @@ async function stopBoxes(args: string[], api: BoxApi, deps: BoxDeps, print: (lin
     return;
   }
   const mine = await worktreeBoxes(api, deps.cwd ?? process.cwd());
-  const name = (box: Box) => plainServerText(`${box.id} (${box.label}${box.machine === "nvidia" ? ", NVIDIA L4" : ""})`);
+  const name = (box: Box) => plainServerText(`${box.id} (${box.label}${box.machine === "nvidia" ? ", NVIDIA GPU" : ""})`);
   if (mine.length === 0) print("This worktree has no box.");
   const { stopped, failed } = await stopEach(api, mine);
   for (const box of stopped) print(`Stopped ${name(box)}`);

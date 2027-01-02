@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { writeFetchedFile } from "./fetch-files.js";
 import { findWorktree, takeSnapshot, type Snapshot } from "./snapshot.js";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
@@ -38,13 +40,48 @@ function repo(t: TestContext, files: Record<string, string>): string {
   const root = emptyRepo(t);
   for (const [file, content] of Object.entries(files)) put(root, file, content);
   git(root, "add", "-A", "-f");
-  git(root, "commit", "-qm", "first");
+  git(root, "commit", "-qm", "first", "--allow-empty");
   return root;
 }
 
 function tree(snapshot: Snapshot): Record<string, string> {
   const entries = git(snapshot, "ls-tree", "-r", "-z", snapshot.commit).split("\0").filter(Boolean);
   return Object.fromEntries(entries.map((entry) => [entry.slice(entry.indexOf("\t") + 1), entry.slice(0, 6)]));
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let tries = 0; !condition(); tries += 1) {
+    assert.ok(tries < 1000, "waited too long");
+    await sleep(10);
+  }
+}
+
+function repoThatHoldsGitAdd(t: TestContext, files: Record<string, string>) {
+  const root = repo(t, files);
+  const gate = mkdtempSync(path.join(tmpdir(), "mg-snap-gate-"));
+  t.after(() => rmSync(gate, { recursive: true, force: true }));
+  git(root, "config", "filter.gate.clean", `touch '${gate}/reached'; while [ -d '${gate}' ] && [ ! -e '${gate}/open' ]; do sleep 0.01; done; cat`);
+  put(root, ".git/info/attributes", ".gate filter=gate\n");
+  put(root, ".gate", "first");
+  return { root, foldersListed: () => until(() => existsSync(path.join(gate, "reached"))), goOn: () => put(gate, "open", "") };
+}
+
+async function halfFetched(root: string, files: string[]): Promise<() => Promise<unknown>> {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let arrived = 0;
+  async function* content() {
+    yield Buffer.from("half");
+    arrived += 1;
+    await released;
+    yield Buffer.from("half");
+  }
+  const written = Promise.all(files.map((file) => writeFetchedFile({ root, file: { path: file, size: 8, mode: 0o644 }, content: content() })));
+  await until(() => arrived === files.length);
+  return () => {
+    release();
+    return written;
+  };
 }
 
 test("a snapshot holds the working tree and leaves the index and the files alone", async (t) => {
@@ -148,6 +185,28 @@ test("a secret goes only as HEAD has it", async (t) => {
   assert.throws(() => git(root, "cat-file", "-e", untrackedSecret));
 });
 
+test("login files stay here or go as HEAD has them, and an npmrc goes along", async (t) => {
+  const root = repo(t, { "prod.env": "HEAD=1", "credentials.json": "{}", "example.env": "A=" });
+  put(root, "prod.env", "LOCAL_SECRET=1");
+  put(root, "example.env", "A=\nB=");
+  put(root, ".dev.vars", "LOCAL_SECRET=2");
+  put(root, ".npmrc", "registry=https://registry.example.test/");
+  put(root, "infra/terraform.tfstate", "{}");
+  put(root, "home/.aws/credentials", "LOCAL_SECRET=3");
+
+  const snapshot = await capture(t, root);
+
+  assert.deepEqual(snapshot.withheld, [
+    { path: ".dev.vars", reason: "left_out" },
+    { path: "home/.aws/credentials", reason: "left_out" },
+    { path: "infra/terraform.tfstate", reason: "left_out" },
+    { path: "prod.env", reason: "head_version" },
+  ]);
+  assert.deepEqual(Object.keys(tree(snapshot)), [".npmrc", "credentials.json", "example.env", "prod.env"]);
+  assert.equal(git(snapshot, "show", `${snapshot.commit}:prod.env`), "HEAD=1");
+  assert.equal(git(snapshot, "show", `${snapshot.commit}:example.env`), "A=\nB=");
+});
+
 test("a secret swapped for a symlink keeps its HEAD version", async (t) => {
   const root = repo(t, { ".env": "HEAD=1" });
   rmSync(path.join(root, ".env"));
@@ -155,6 +214,17 @@ test("a secret swapped for a symlink keeps its HEAD version", async (t) => {
   const snapshot = await capture(t, root);
   assert.deepEqual(tree(snapshot), { ".env": "100644" });
   assert.deepEqual(snapshot.withheld, [{ path: ".env", reason: "head_version" }]);
+});
+
+test("a hook in the worktree does not run while a snapshot is taken", async (t) => {
+  const root = repo(t, { "a.txt": "a", "githooks/post-index-change": "#!/bin/sh\necho ran > ran.txt\n" });
+  chmodSync(path.join(root, "githooks/post-index-change"), 0o755);
+  git(root, "config", "core.hooksPath", "githooks");
+  put(root, "a.txt", "b");
+  await capture(t, root);
+  assert.equal(existsSync(path.join(root, "ran.txt")), false);
+  git(root, "add", "-A");
+  assert.equal(existsSync(path.join(root, "ran.txt")), true);
 });
 
 test("submodules and LFS files are named", async (t) => {
@@ -197,6 +267,70 @@ test("failure while assembling a snapshot leaves no temporary index or objects",
     if (old === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = old;
   }
+});
+
+test("files that come back meanwhile neither stop a snapshot nor become part of it", async (t) => {
+  const { root, foldersListed, goOn } = repoThatHoldsGitAdd(t, { "src/a.txt": "a" });
+  const finishFirst = await halfFetched(root, ["first.txt", "src/first.txt", "new/deep/first.txt"]);
+  const finishLast = await halfFetched(root, ["last.txt", "src/last.txt"]);
+  const taking = capture(t, root);
+  await foldersListed();
+  await finishFirst();
+  const finishLate = await halfFetched(root, ["late.txt", "src/late.txt"]);
+  goOn();
+  const snapshot = await taking;
+  await Promise.all([finishLast(), finishLate()]);
+  assert.deepEqual(Object.keys(tree(snapshot)), [".gate", "src/a.txt"]);
+});
+
+test("a half fetched file stays here even where an ignore rule lets it in", async (t) => {
+  const root = repo(t, { ".gitignore": "*\n!*/\n!.*\n!*.txt\n", "src/a.txt": "a" });
+  const finish = await halfFetched(root, ["out.txt", "src/deep/out.txt"]);
+  assert.deepEqual(Object.keys(tree(await capture(t, root))), [".gitignore", "src/a.txt"]);
+  await finish();
+  assert.deepEqual(Object.keys(tree(await capture(t, root))), [".gitignore", "out.txt", "src/a.txt", "src/deep/out.txt"]);
+});
+
+test("another file that vanishes meanwhile ends a snapshot with its name, also when none is left", async (t) => {
+  const { root, foldersListed, goOn } = repoThatHoldsGitAdd(t, {});
+  put(root, "notes.txt", "n");
+  const refused = assert.rejects(takeSnapshot(root), /^Error: git add failed: fatal: unable to stat 'notes\.txt'/);
+  await foldersListed();
+  for (const file of [".gate", "notes.txt"]) rmSync(path.join(root, file));
+  goOn();
+  await refused;
+});
+
+test("a snapshot is the same where Git is told to read patterns as names", async (t) => {
+  const root = repo(t, { ".gitattributes": "*.bin filter=lfs\n", "big.bin": "version https://git-lfs.github.com/spec/v1\n" });
+  put(root, "new.txt", "n");
+  process.env.GIT_LITERAL_PATHSPECS = "1";
+  t.after(() => {
+    delete process.env.GIT_LITERAL_PATHSPECS;
+  });
+  const snapshot = await capture(t, root);
+  assert.deepEqual(Object.keys(tree(snapshot)), [".gitattributes", "big.bin", "new.txt"]);
+  assert.deepEqual(snapshot.lfsFiles, ["big.bin"]);
+});
+
+test("a sparse checkout without a single file goes as the index has it, until Git refuses a new file there", async (t) => {
+  const root = repo(t, { "docs/b.md": "b", "src/a.ts": "a" });
+  git(root, "config", "core.sparseCheckout", "true");
+  put(root, ".git/info/sparse-checkout", "/none/\n");
+  git(root, "update-index", "--skip-worktree", "docs/b.md", "src/a.ts");
+  for (const folder of ["docs", "src"]) rmSync(path.join(root, folder), { recursive: true });
+  put(root, ".git/info/exclude", "dist/\n");
+  put(root, "dist/out.js", "built");
+  const finish = await halfFetched(root, ["dist/more.js", "out.txt"]);
+  const snapshot = await capture(t, root);
+  await finish();
+  assert.deepEqual(Object.keys(tree(snapshot)), ["docs/b.md", "src/a.ts"]);
+  assert.equal(snapshot.tree, git(root, "rev-parse", "HEAD^{tree}").trim());
+
+  rmSync(path.join(root, "out.txt"));
+  git(root, "config", "core.protectNTFS", "true");
+  put(root, "git~1", "a name Git never takes");
+  await assert.rejects(takeSnapshot(root), /^Error: git add failed: [^]*git~1/);
 });
 
 test("a repository without commits and a plain folder are refused in words", async (t) => {

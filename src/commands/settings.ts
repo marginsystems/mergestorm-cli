@@ -15,6 +15,7 @@ import { BEARER_SETTINGS, BEARER_SETTINGS_FLAGS } from "../automation-catalog.js
 import { loadConfig } from "../config.js";
 import { CommandError } from "../errors.js";
 import { repoNotConnectedMessage } from "../repo-not-connected.js";
+import { listTeams, pinAnswered, workspaceField, workspaceInUse, workspaceLines } from "../teams.js";
 import { present } from "../ui/present.js";
 import { readOnlyRowWords, type TabsConfigRow } from "../ui/tabs.js";
 import { buildConfigRows, canBrowse, openTabsBrowser } from "./browse.js";
@@ -50,7 +51,24 @@ const REPO_FLAG_LABELS: Readonly<Record<RepoSettingsKey, string>> = {
   merge_queue_merge_commits: "Merge queue merge commits",
   issue_review_enabled: "Vortex issue reviews",
   issue_auto_review_enabled: "Vortex issue auto review",
+  comment_requests_from_writers: "Requests from teammates",
+  vortex_review_language: "Review language",
 };
+
+type ReviewLanguageCode = NonNullable<RepoSettings["vortex_review_language"]>;
+
+type ReviewLanguageRow = Extract<(typeof BEARER_SETTINGS)[number], { key: "vortex_review_language" }>;
+
+const REVIEW_LANGUAGE_CODES: readonly ReviewLanguageCode[] =
+  BEARER_SETTINGS.find((row): row is ReviewLanguageRow => row.key === "vortex_review_language")!.values;
+
+function parseReviewLanguageFlagValue(flag: string, value: string | undefined, scope: "account" | "repo"): ReviewLanguageCode {
+  const wanted = value?.toLowerCase();
+  const code = REVIEW_LANGUAGE_CODES.find((entry) => entry.toLowerCase() === wanted);
+  if (code) return code;
+  const takes = scope === "repo" ? "takes a language code, or inherit, with --repo" : "takes a language code";
+  throw new CommandError(`${flag} ${takes}. Codes: ${REVIEW_LANGUAGE_CODES.join(", ")}.`, 2, "usage");
+}
 
 function parsePathsFlagValue(flag: string, value: string | undefined, defaults: readonly string[]): string[] {
   if (value === undefined || value === "" || value.startsWith("--")) {
@@ -108,7 +126,7 @@ function parseRepoSettingsArgs(slug: string, args: string[]): SettingsArgs {
     }
     if (!(REPO_SETTINGS_KEYS as readonly string[]).includes(key)) {
       throw new CommandError(
-        `${flag} is an account setting. With --repo only --auto-patch, --auto-review, --auto-land, --auto-land-bots, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits, --issue-review and --issue-auto-review can be set.`,
+        `${flag} is an account setting. With --repo only --auto-patch, --auto-review, --auto-land, --auto-land-bots, --merge-queue-batch, --merge-queue-batch-size, --merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits, --issue-review, --issue-auto-review, --comment-requests and --review-language can be set.`,
         2,
         "usage",
       );
@@ -131,6 +149,10 @@ function parseRepoSettingsArgs(slug: string, args: string[]): SettingsArgs {
       scope.patch.merge_queue_lands_alone_paths = parsePathsFlagValue(flag, value, row.defaults);
       continue;
     }
+    if (key === "vortex_review_language") {
+      scope.patch.vortex_review_language = parseReviewLanguageFlagValue(flag, value, "repo");
+      continue;
+    }
     if (value !== "on" && value !== "off") {
       throw new CommandError(`${flag} takes on, off or inherit with --repo.`, 2, "usage");
     }
@@ -139,10 +161,11 @@ function parseRepoSettingsArgs(slug: string, args: string[]): SettingsArgs {
   return { json, patch: {}, repo: scope };
 }
 
-function repoSettingWords(value: boolean | number | string[] | null): string {
+function repoSettingWords(value: boolean | number | string | string[] | null): string {
   if (value === null) return "inherit (follows the account)";
   if (Array.isArray(value)) return value.length === 0 ? "(none)" : value.join(", ");
   if (typeof value === "number") return String(value);
+  if (typeof value === "string") return value;
   return value ? "on" : "off";
 }
 
@@ -161,23 +184,28 @@ async function cmdRepoSettings(
   parsed: SettingsArgs,
   opts: { mode?: "oneshot" | "shell" },
 ): Promise<void> {
-  const cfg = await loadConfig();
+  let cfg = await loadConfig();
   let repos: RepoSettings[];
   const scope = parsed.repo;
   if (scope && Object.keys(scope.patch).length > 0) {
     repos = [await patchRepoSettings(scope.owner, scope.repo, scope.patch, cfg)];
   } else {
+    if (scope) {
+      await getSettings(cfg, { repository: { owner: scope.owner, repo: scope.repo } });
+      cfg = pinAnswered(cfg);
+    }
     repos = await listRepoSettings(cfg);
     if (scope) {
       const wanted = `${scope.owner}/${scope.repo}`.toLowerCase();
       repos = repos.filter((entry) => `${entry.owner}/${entry.repo}`.toLowerCase() === wanted);
       if (repos.length === 0) {
-        throw new CommandError(repoNotConnectedMessage(scope.owner, scope.repo));
+        throw new CommandError(repoNotConnectedMessage(scope.owner, scope.repo, await listTeams(cfg).catch(() => [])));
       }
     }
   }
+  const workspace = await workspaceInUse(cfg);
   if (parsed.json) {
-    const text = JSON.stringify(scope ? repos[0] : { repos }, null, 2);
+    const text = JSON.stringify(scope ? repos[0] : { repos, ...workspaceField(workspace) }, null, 2);
     if (opts.mode === "shell") {
       await present("Repository settings", text.split("\n"));
       return;
@@ -185,7 +213,7 @@ async function cmdRepoSettings(
     console.log(text);
     return;
   }
-  await present("Repository settings", formatRepoSettingsLines(repos));
+  await present("Repository settings", [...formatRepoSettingsLines(repos), ...workspaceLines(workspace)]);
 }
 
 function canonicalLogin(raw: string): string {
@@ -258,6 +286,10 @@ export function parseSettingsArgs(rawArgs: string[]): SettingsArgs {
         );
       }
       Object.assign(patch, { [key]: amount });
+      continue;
+    }
+    if (key === "vortex_review_language") {
+      patch.vortex_review_language = parseReviewLanguageFlagValue(flag, value, "account");
       continue;
     }
     if ("kind" in row && row.kind === "enum") {
@@ -360,8 +392,9 @@ export async function cmdSettings(
     settings = got;
   }
 
+  const workspace = await workspaceInUse(cfg);
   if (json) {
-    const text = JSON.stringify(settings, null, 2);
+    const text = JSON.stringify({ ...settings, ...workspaceField(workspace) }, null, 2);
     if (opts.mode === "shell") {
       await present("Settings", text.split("\n"));
       return;
@@ -369,5 +402,5 @@ export async function cmdSettings(
     console.log(text);
     return;
   }
-  await present("Settings", formatSettingsLines(settings));
+  await present("Settings", [...formatSettingsLines(settings), ...workspaceLines(workspace)]);
 }

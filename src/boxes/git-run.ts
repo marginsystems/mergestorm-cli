@@ -5,10 +5,13 @@ export type GitRunOptions = {
   env?: NodeJS.ProcessEnv;
   input?: string | Buffer;
   signal?: AbortSignal;
+  ownHooksPath?: boolean;
 };
 
+const WITHOUT_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
 export async function runGit(args: string[], options: GitRunOptions): Promise<Buffer> {
-  const child = spawn("git", args, {
+  const child = spawn("git", options.ownHooksPath ? args : [...WITHOUT_HOOKS, ...args], {
     cwd: options.cwd,
     env: options.env ?? process.env,
     stdio: ["pipe", "pipe", "pipe"],

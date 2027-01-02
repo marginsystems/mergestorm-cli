@@ -1,4 +1,5 @@
-import { BoxApiError, LONG_POLL_SECONDS, type Box, type BoxApi, type BoxRequest } from "./box-api.js";
+import { BoxApiError, LONG_POLL_SECONDS, type Box, type BoxApi, type BoxRequest, type GpuLeft } from "./box-api.js";
+import { END_REASONS } from "./end-reasons.js";
 import { pauseBeforeRetry, withRetry, type Clock } from "./retry.js";
 
 const FIRST_ANSWER_LIMIT_MS = 30_000;
@@ -25,9 +26,15 @@ function waitingLine(box: Box): string {
   return box.waiting_for === "server" ? "a new machine is starting (about a minute)" : "waiting for a free machine";
 }
 
+function timeLeftLine({ remaining_minutes, limit_minutes, shared }: GpuLeft): string {
+  return `${remaining_minutes} of ${limit_minutes} GPU minutes left today${shared ? " for all accounts together" : ""}; the machine stops when they run out`;
+}
+
 function endedText(reason: string | null): string {
   if (reason === "balance") return "No Surge minutes left. Buy minutes in Usage & Billing on mergestorm.ai.";
-  if (reason === "cap") return "The Surge spend cap is reached. Raise it in Settings → CI runners on mergestorm.ai.";
+  if (reason === "cap") return "The Surge spend limit is reached. Raise it on the Cloud page: https://mergestorm.ai/dashboard?view=cloud";
+  const known = END_REASONS.get(reason);
+  if (known) return `The box ended before it was ready: ${known}.`;
   return `The box ended before it was ready${reason ? ` (${reason})` : ""}.`;
 }
 
@@ -55,6 +62,7 @@ async function waitForBox(options: GetBoxOptions, remainingMs: () => number): Pr
     await api.stop(box.id, signal).catch(() => {});
     throw new NoBoxError("The server has no NVIDIA machines yet");
   }
+  if (box.gpu) options.say(timeLeftLine(box.gpu));
   let lastLine = "";
   while (box.state === "waiting") {
     remainingMs();

@@ -13,7 +13,7 @@ import { patternMatcher } from "../boxes/file-pattern.js";
 import { STATUS_FRAME, STDERR_FRAME, STDOUT_FRAME, encodeFrame } from "../boxes/frames.js";
 import { systemClock } from "../boxes/retry.js";
 import { CommandError } from "../errors.js";
-import { KILL_WAIT_MS, cmdRun, parseRunArgs } from "./run.js";
+import { KILL_WAIT_MS, RUN_USAGE, cmdRun, parseRunArgs } from "./run.js";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
@@ -32,6 +32,14 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+async function until(done: () => boolean): Promise<void> {
+  const end = Date.now() + 10_000;
+  while (!done()) {
+    assert.ok(Date.now() < end, `nothing came of ${done}`);
+    await systemClock.sleep(5);
+  }
+}
+
 type FakeRun = { child: ChildProcess; output: Buffer; state: string; exitCode: number | null; signal: string | null; request: Record<string, unknown>; changed: EventEmitter };
 
 class FakeBox {
@@ -41,11 +49,13 @@ class FakeBox {
   readonly packObjects: number[] = [];
   readonly runs = new Map<string, FakeRun>();
   readonly signals: string[] = [];
+  readonly held = new Set<string>();
   snapshots: { commit: string; tree: string }[] = [];
   boxes = 1;
   requests: Record<string, unknown>[] = [];
   boxFields: Record<string, unknown> = {};
-  intercept: (call: string, res: ServerResponse) => boolean = () => false;
+  card?: string | null;
+  intercept: (call: string, res: ServerResponse) => boolean | Promise<boolean> = () => false;
   cutReads = 0;
   url = "";
 
@@ -71,18 +81,20 @@ class FakeBox {
     for await (const part of req) parts.push(part as Buffer);
     const body = Buffer.concat(parts);
     const url = new URL(req.url!, "http://box");
+    if (url.searchParams.has("in_use")) return this.hold(url.pathname.split("/").at(-1)!, res);
     const route = url.pathname.replace("/api/v1/boxes", "").replace(/^\/box\d+/, "/:id").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/, ":run");
     const call = `${req.method} ${route || "/"}`;
     this.calls.push(call);
-    if (this.intercept(call, res)) return;
+    if (await this.intercept(call, res)) return;
     const json = (status: number, value: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
     const runId = /\/runs\/([^/]+)/.exec(url.pathname)?.[1];
     if (call === "POST /") {
       this.requests.push(JSON.parse(body.toString()));
       return json(200, { box: this.box() });
     }
+    if (call === "GET /") return json(200, { boxes: this.requests.slice(-1).map(({ workspace_key }) => ({ ...this.box(), workspace_key })) });
     if (call === "GET /:id" || call === "POST /:id/stop") return json(200, { box: this.box() });
-    if (call === "GET /:id/http/state") return json(200, { snapshots: this.snapshots, runs: [...this.runs.keys()] });
+    if (call === "GET /:id/http/state") return json(200, { snapshots: this.snapshots, runs: [...this.runs.keys()], card: this.card });
     if (call === "POST /:id/http/sync") return this.sync(url.searchParams.get("snapshot")!, url.searchParams.get("head")!, body, json);
     if (call === "POST /:id/http/runs") return this.start(JSON.parse(body.toString()), json);
     if (call === "POST /:id/http/runs/:run/stop") {
@@ -101,6 +113,11 @@ class FakeBox {
     json(404, { error: "not_found" });
   }
 
+  private hold(id: string, res: ServerResponse): void {
+    this.held.add(id);
+    res.on("close", () => this.held.delete(id));
+  }
+
   private sync(snapshot: string, head: string, pack: Buffer, json: (status: number, value: unknown) => void): void {
     if (pack.length) {
       this.packObjects.push(pack.readUInt32BE(8));
@@ -115,7 +132,8 @@ class FakeBox {
     git(this.source, ["update-ref", "--no-deref", "HEAD", head]);
     git(this.source, ["read-tree", "--reset", "-u", snapshot]);
     git(this.source, ["clean", "-fdq"]);
-    if (!this.snapshots.some((known) => known.commit === snapshot)) this.snapshots.push({ commit: snapshot, tree: "" });
+    const tree = git(this.source, ["rev-parse", `${snapshot}^{tree}`]).trim();
+    this.snapshots = [{ commit: snapshot, tree }, ...this.snapshots.filter(({ commit }) => commit !== snapshot)];
     json(200, { snapshot });
   }
 
@@ -161,7 +179,7 @@ async function startBox(t: TestContext): Promise<FakeBox> {
   const folder = realpathSync(mkdtempSync(path.join(tmpdir(), "mg-fake-box-")));
   const box = new FakeBox(folder);
   const server = createServer((req, res) => {
-    box.answer(req, res).catch((error: unknown) => res.writeHead(500).end(JSON.stringify({ message: String(error) })));
+    box.answer(req, res).catch((error: unknown) => res.writeHead(500).end(JSON.stringify({ error: "box_error", message: String(error) })));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   box.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -223,6 +241,38 @@ function start(box: { url: string }, cwd: string, args: string[], env: NodeJS.Pr
   return { text, signals, exits, done, seen };
 }
 
+async function finished(run: ReturnType<typeof start>, exitCode: number): Promise<ReturnType<typeof start>> {
+  assert.equal(await run.done, exitCode, run.text.err);
+  return run;
+}
+
+function lastLine(run: { text: { err: string } }): Record<string, unknown> {
+  return JSON.parse(run.text.err.trim().split("\n").at(-1)!) as Record<string, unknown>;
+}
+
+function answersWith(call: string, status: number, error: string): FakeBox["intercept"] {
+  return (asked, res) => asked === call && Boolean(res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error })));
+}
+
+const connectionLost = answersWith("GET /:id/http/runs/:run", 504, "box_no_answer");
+
+async function lostRun(box: FakeBox, cwd: string, command: string): Promise<string> {
+  box.intercept = connectionLost;
+  const lost = await finished(start(box, cwd, ["--json", "--", command]), 75);
+  box.intercept = () => false;
+  box.calls.length = 0;
+  return String(lastLine(lost).run_id);
+}
+
+function refusal(args: string[]): string | null {
+  try {
+    parseRunArgs(args);
+  } catch (error) {
+    if (error instanceof CommandError && error.exitCode === 2) return error.message.split("\n")[0]!;
+  }
+  return null;
+}
+
 test("options are read before --, and everything after it is the command", () => {
   const parsed = parseRunArgs(["--size", "full", "--env", "CI", "--env=TOKEN", "--timeout", "60", "--wait=5", "--fetch", "dist/**", "--setup", "make deps", "--json", "--", "npm", "test", "--", "--json", "a b"]);
   assert.deepEqual(parsed, {
@@ -243,10 +293,53 @@ test("options are read before --, and everything after it is the command", () =>
   assert.equal(parseRunArgs(["--no-setup", "--", "ls"]).setup, false);
   const nvidia = parseRunArgs(["--size", "nvidia", "--", "ls"]);
   assert.deepEqual([nvidia.slots, nvidia.machine, nvidia.sizeGiven], [2, "nvidia", true]);
-  assert.throws(() => parseRunArgs(["--size", "huge", "--", "ls"]), /--size is large \(4 vCPU\), full \(8 vCPU\) or nvidia \(Windows with an NVIDIA L4, 4 vCPU\)/);
+  assert.throws(() => parseRunArgs(["--size", "huge", "--", "ls"]), /--size is large \(4 vCPU\), full \(8 vCPU\) or nvidia \(Windows with an NVIDIA GPU, usually an L4, and 4 vCPU\)/);
   for (const args of [[], ["--"], ["npm", "test"], ["--size", "huge", "--", "ls"], ["--env", "A=b", "--", "ls"], ["--timeout", "0", "--", "ls"], ["--timeout", "1.5", "--", "ls"], ["--fetch", "--", "ls"], ["--nope", "--", "ls"], ["--setup", "a", "--no-setup", "--", "ls"]]) {
     assert.throws(() => parseRunArgs(args), (error: unknown) => error instanceof CommandError && error.exitCode === 2, args.join(" "));
   }
+});
+
+test("--fetch without -- asks only for files and takes no option that needs a command", () => {
+  assert.deepEqual(parseRunArgs(["--size", "nvidia", "--fetch", "out/**", "--json"]), {
+    help: false,
+    command: null,
+    slots: 2,
+    machine: "nvidia",
+    sizeGiven: true,
+    setup: null,
+    env: [],
+    timeoutSeconds: 3600,
+    waitSeconds: 1800,
+    fetch: ["out/**"],
+    json: true,
+  });
+  for (const extra of [["--env", "A"], ["--env=A"], ["--setup", "make"], ["--no-setup"], ["--timeout", "9"], ["--wait", "0"]]) {
+    assert.equal(refusal(["--fetch", "x", ...extra]), `${extra[0]!.split("=")[0]} needs a command after --`);
+    assert.equal(refusal(["--fetch", "x", ...extra, "--", "ls"]), null);
+  }
+  for (const args of [["--json"], ["--env", "A"], ["--fetch", "x", "--"], ["--fetch", "x", "--", ""]]) {
+    assert.equal(refusal(args), "name the command to run after --");
+  }
+});
+
+test("the help names the tools that install themselves on a Linux machine", () => {
+  assert.match(RUN_USAGE.join("\n"), /Linux machines also have blender \(4\.4\.3\), ffmpeg, uv and shellcheck\. Each installs itself the first time a command calls it, also with --no-setup\. NVIDIA machines do not have them\./);
+});
+
+test("--resume takes the id of a run, and neither a command nor an option that needs one", () => {
+  const id = "run-0a1b2c3d4e5f";
+  const { resume, command, fetch, json } = parseRunArgs(["--resume", id, "--fetch", "out/**", "--json"]);
+  assert.deepEqual([resume, command, fetch, json], [id, null, ["out/**"], true]);
+  for (const extra of [["--env", "A"], ["--setup=make"], ["--no-setup"], ["--timeout", "9"], ["--wait", "0"]]) {
+    assert.equal(refusal(["--resume", id, ...extra]), `--resume reads a run that was started before; leave out ${extra[0]!.split("=")[0]}`);
+  }
+  for (const words of [["ls"], [""], []]) {
+    assert.equal(refusal(["--resume", id, "--", ...words]), "--resume reads a run that was started before; leave out the command");
+  }
+  for (const wrong of ["short", "../../state", "a".repeat(65)]) {
+    assert.equal(refusal(["--resume", wrong]), "--resume takes the id of a run: 8 to 64 letters, digits and dashes");
+  }
+  assert.equal(refusal(["--resume"]), "--resume needs a value");
 });
 
 test("a run sends the worktree, prints both streams and exits with the command's code", async (t) => {
@@ -276,6 +369,7 @@ test("a run sends the worktree, prints both streams and exits with the command's
   }
   const [{ request }] = [...box.runs.values()] as [FakeRun];
   assert.deepEqual([request.cwd, request.setup, request.timeout_seconds, request.env], ["app", null, 9, { GREETING: "it's me" }]);
+  assert.deepEqual([request.snapshot, request.fetch], [box.snapshots[0]!.commit, false]);
   assert.match(String(box.requests[0]!.workspace_key), /^[0-9a-f]{64}$/);
   assert.equal(box.requests[0]!.label, path.basename(root));
 });
@@ -407,13 +501,30 @@ test("the second Ctrl-C kills a command whose start is still on its way", async 
   assert.equal(child.signalCode, "SIGKILL");
 });
 
-test("a reader that closes the output early stops the command", async (t) => {
+test("a reader that closes the output early stops the command, and one of a resumed run leaves it running", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });
-  const closed = new Writable({ write: (_chunk, _encoding, done) => done(new Error("EPIPE")) });
+  const closed = new Writable({ write: (_chunk, _encoding, done) => done(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })) });
   const run = start(box, root, ["--", "echo ready; exec sleep 30"], {}, closed);
   assert.equal(await run.done, 141);
   assert.deepEqual(box.signals, ["SIGTERM"]);
+
+  const id = await lostRun(box, root, "echo ready; exec sleep 30");
+  assert.equal(await start(box, root, ["--resume", id], {}, closed).done, 141);
+  assert.deepEqual(box.signals, ["SIGTERM"]);
+});
+
+test("output that cannot be written names the reason, leaves the command running and says how to read it again", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const full = new Writable({ write: (_chunk, _encoding, done) => done(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })) });
+  const run = await finished(start(box, root, ["--json", "--", "echo ready; for _ in $(seq 20); do sleep 0.05; done; exit 9"], {}, full), 75);
+  const { run_id, started, exit_code } = lastLine(run);
+  assert.deepEqual([started, exit_code], [true, 75]);
+  assert.match(run.text.err, /The output could not be written here: ENOSPC: no space left on device, write\nmergestorm: the state of the command is unknown\nmergestorm: the command may still be running; read it with: mergestorm run --resume /);
+  assert.deepEqual(box.signals, []);
+  const again = await finished(start(box, root, ["--resume", String(run_id)]), 9);
+  assert.equal(again.text.out, "ready\n");
 });
 
 test("Ctrl-C while waiting for a machine stops asking and leaves the box to other runs of the worktree", async (t) => {
@@ -499,6 +610,38 @@ test("without a machine the command does not run anywhere and the exit is 75", a
   assert.equal(box.runs.size, 0);
 });
 
+test("an NVIDIA run says how much GPU time is left and which card it got", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  box.card = "NVIDIA A10G";
+  box.boxFields = { machine: "nvidia", gpu: { remaining_minutes: 12, limit_minutes: 180, shared: false, resets_at: "2026-12-24T00:00:00.000Z" } };
+  const run = start(box, root, ["--size", "nvidia", "--", "cat a.txt"]);
+  assert.equal(await run.done, 0);
+  assert.equal(run.text.out, "a");
+  assert.equal(run.text.err, "mergestorm: 12 of 180 GPU minutes left today; the machine stops when they run out\nmergestorm: GPU: NVIDIA A10G\n");
+});
+
+test("the machine counts as in use from the upload until the files are back, also with --resume and with --fetch alone", { timeout: 30_000 }, async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const heldFor: string[] = [];
+  box.intercept = async (call) => {
+    if (call !== "POST /:id/http/sync" && call !== "GET /:id/http/files") return false;
+    await until(() => box.held.has("box1"));
+    heldFor.push(call);
+    return false;
+  };
+  const run = await finished(start(box, root, ["--json", "--fetch", "out/**", "--", "mkdir -p out && echo made > out/b.txt"]), 0);
+  for (const args of [["--resume", String(lastLine(run).run_id)], []]) {
+    await until(() => box.held.size === 0);
+    rmSync(path.join(root, "out"), { recursive: true });
+    await finished(start(box, root, [...args, "--fetch", "out/**"]), 0);
+    assert.equal(readFileSync(path.join(root, "out/b.txt"), "utf8"), "made\n");
+  }
+  await until(() => box.held.size === 0);
+  assert.deepEqual(heldFor, ["POST /:id/http/sync", ...Array(3).fill("GET /:id/http/files")]);
+});
+
 test("a box that ended before the start is replaced once, and one lost during the run is not", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });
@@ -506,8 +649,10 @@ test("a box that ended before the start is replaced once, and one lost during th
     res.writeHead(410, { "content-type": "application/json" }).end(JSON.stringify({ error: "box_ended", message: "It is over." }));
     return true;
   };
-  box.intercept = (call, res) => {
-    if (call !== "GET /:id/http/state" || box.boxes > 1) return false;
+  box.intercept = async (call, res) => {
+    if (call !== "GET /:id/http/state") return false;
+    await until(() => box.held.has(`box${box.boxes}`));
+    if (box.boxes > 1) return false;
     box.boxes += 1;
     return gone(res);
   };
@@ -528,16 +673,22 @@ test("a box that ended before the start is replaced once, and one lost during th
   assert.equal(box.requests.length, 5);
   assert.match(lost.text.err, /the box was lost while the command ran \(server_lost\)[\s\S]*the state of the command is unknown/);
 
+  box.boxFields = { end_reason: "gpu_daily_limit" };
+  const limited = start(box, root, ["--", "true"]);
+  assert.equal(await limited.done, 75);
+  assert.equal(box.requests.length, 6);
+  assert.match(limited.text.err, /the box ended while the command ran: today's GPU time is used up\n[\s\S]*the state of the command is unknown/);
+
   box.boxFields = { end_reason: "silent" };
   const silent = start(box, root, ["--", "true"]);
   assert.equal(await silent.done, 75);
-  assert.equal(box.requests.length, 6);
+  assert.equal(box.requests.length, 7);
   assert.match(silent.text.err, /stopped answering[^\n]*its machine was fine[^\n]*used all the memory[\s\S]*the state of the command is unknown/);
 
   box.intercept = (call, res) => call === "POST /:id/http/runs" && gone(res);
   const unclear = start(box, root, ["--", "true"]);
   assert.equal(await unclear.done, 75);
-  assert.equal(box.requests.length, 7);
+  assert.equal(box.requests.length, 8);
   assert.match(unclear.text.err, /unknown/);
 });
 
@@ -562,7 +713,8 @@ test("a command killed by the end of its machine names the reason, and any other
   box.boxFields = { end_reason: "max_age" };
   const aged = start(box, root, killed);
   assert.equal(await aged.done, 75);
-  assert.match(aged.text.err, /the box was lost while the command ran \(max_age\)/);
+  assert.match(aged.text.err, /the box ended while the command ran: it reached the longest time a machine may run \(3 hours with an NVIDIA GPU, 8 hours without\)\n/);
+  assert.match(aged.text.err, /the state of the command is unknown/);
 
   box.boxFields = {};
   const alone = start(box, root, killed);
@@ -583,6 +735,53 @@ test("a command killed by the end of its machine names the reason, and any other
   interrupted.signals.emit("SIGINT");
   assert.equal(await interrupted.done, 137);
   assert.equal(asked(), before);
+});
+
+test("a command cut off by a suspension says so, also when the account may not ask about its machine any more", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const words = /the box ended while the command ran: Mergestorm Cloud is suspended on this account\. Write to contact@mergestorm\.ai\n[\s\S]*the state of the command is unknown/;
+  const ended = answersWith("GET /:id/http/runs/:run", 410, "box_ended");
+  const refused = answersWith("GET /:id", 403, "cloud_suspended");
+
+  box.boxFields = { end_reason: "suspended" };
+  box.intercept = ended;
+  assert.match((await finished(start(box, root, ["--", "true"]), 75)).text.err, words);
+
+  box.boxFields = {};
+  box.intercept = (call, res) => ended(call, res) || refused(call, res);
+  assert.match((await finished(start(box, root, ["--", "true"]), 75)).text.err, words);
+
+  box.intercept = refused;
+  assert.match((await finished(start(box, root, ["--", "kill -9 $$"]), 75)).text.err, words);
+});
+
+test("a run that ends on its machine before the command starts brings nothing back", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const endedAs = async (status: Record<string, unknown>, what = ["--", "echo older > a.txt"]) => {
+    box.intercept = (call, res) => {
+      if (call !== "GET /:id/http/runs/:run") return false;
+      res.end(encodeFrame(STATUS_FRAME, Buffer.from(JSON.stringify({ next: 0, started: false, ...status }))));
+      return true;
+    };
+    const run = start(box, root, ["--json", "--fetch", "**", ...what]);
+    const code = await run.done;
+    const summary = lastLine(run);
+    assert.deepEqual([summary.started, summary.exit_code, summary.fetch], [false, code, null]);
+    return { code, err: run.text.err };
+  };
+  assert.equal((await endedAs({ state: "exited", exit_code: null, signal: "SIGTERM" })).code, 143);
+  assert.equal((await endedAs({ state: "timed_out", exit_code: 124, signal: null })).code, 124);
+  const [known] = [...box.runs.keys()];
+  assert.equal((await endedAs({ state: "timed_out", exit_code: 124, signal: null }, ["--resume", known!])).code, 124);
+  assert.equal((await endedAs({ state: "failed", exit_code: 75, signal: null })).code, 75);
+  box.boxFields = { end_reason: "stopped" };
+  const ended = await endedAs({ state: "exited", exit_code: null, signal: "SIGKILL" });
+  assert.equal(ended.code, 75);
+  assert.match(ended.err, /the box ended before the command ran: stopped\nmergestorm: the command did not run\n/);
+  assert.equal(box.calls.some((call) => call.includes("/http/file")), false);
+  assert.equal(readFileSync(path.join(root, "a.txt"), "utf8"), "a");
 });
 
 test("a start whose answer was lost is repeated as the same run", async (t) => {
@@ -609,6 +808,172 @@ test("a start whose answer was lost is repeated as the same run", async (t) => {
   assert.equal(box.runs.size, 1);
 });
 
+test("a run whose connection is lost names --resume, which prints all of its output and exits with its code", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "app/a.txt": "a" });
+  box.intercept = connectionLost;
+  const lost = await finished(start(box, path.join(root, "app"), ["--json", "--", "echo one; echo two >&2; until [ -e go ]; do sleep 0.02; done; echo three; exit 3"]), 75);
+  const { run_id, box_id, started } = lastLine(lost);
+  const [only] = [...box.runs.keys()];
+  assert.deepEqual([run_id, box_id, started], [only, "box1", true]);
+  const gaveUp = [
+    "mergestorm: No answer from the box for 180 seconds.",
+    "mergestorm: the state of the command is unknown",
+    `mergestorm: the command may still be running; read it with: mergestorm run --resume ${only}`,
+  ];
+  assert.deepEqual(lost.text.err.split("\n").slice(0, 3), gaveUp);
+
+  const twice = await finished(start(box, root, ["--resume", only!]), 75);
+  assert.deepEqual(twice.text.err.trim().split("\n"), gaveUp);
+
+  box.intercept = () => false;
+  box.calls.length = 0;
+  const again = start(box, root, ["--json", "--resume", only!]);
+  await again.seen("one\n");
+  writeFileSync(path.join(box.source, "app/go"), "");
+  await finished(again, 3);
+  assert.equal(again.text.out, "one\nthree\n");
+  assert.match(again.text.err, /^two\n\{/);
+  assert.deepEqual([lastLine(again).run_id, lastLine(again).exit_code], [only, 3]);
+
+  const ended = await finished(start(box, root, ["--resume", only!]), 3);
+  assert.deepEqual(ended.text, { out: "one\nthree\n", err: "two\n" });
+  assert.deepEqual([...new Set(box.calls)], ["GET /", "GET /:id/http/state", "GET /:id/http/runs/:run"]);
+  assert.equal(box.runs.size, 1);
+});
+
+test("the first Ctrl-C reaches a resumed command, also when it comes before the run is found", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  for (const early of [true, false]) {
+    const id = await lostRun(box, root, "trap 'echo cleaning; exit 5' INT; echo ready; for _ in $(seq 200); do sleep 0.05; done; exit 9");
+    const run = start(box, root, ["--resume", id]);
+    box.intercept = (call) => {
+      if (early && call === "GET /") run.signals.emit("SIGINT");
+      return false;
+    };
+    if (!early) {
+      await run.seen("ready");
+      run.signals.emit("SIGINT");
+    }
+    await finished(run, 5);
+    assert.equal(run.text.out, "ready\ncleaning\n");
+  }
+  assert.deepEqual(box.signals, ["SIGINT", "SIGINT"]);
+});
+
+test("a second Ctrl-C before the run is found says that the command got no stop", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const run = start(box, root, ["--resume", "last-runs"]);
+  box.intercept = () => {
+    run.signals.emit("SIGINT");
+    run.signals.emit("SIGINT");
+    return true;
+  };
+  await finished(run, 130);
+  assert.equal(run.text.err, "mergestorm: stopped before the run was found, so the command got no stop\nmergestorm: the command may still be running; read it with: mergestorm run --resume last-runs\n");
+  assert.deepEqual(box.calls, ["GET /"]);
+});
+
+test("--resume asks every machine of the worktree, and names the runs they know when none has it", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const unknown = "mergestorm: no machine of this worktree knows run run-000000. A machine ends 2 minutes after its last use (6 for nvidia), and its output ends with it";
+  const without = await finished(start(box, root, ["--resume", "run-000000"]), 75);
+  assert.equal(without.text.err, `${unknown}\nmergestorm: the state of the command is unknown\n`);
+
+  await finished(start(box, root, ["--", "exit 4"]), 4);
+  const [{ workspace_key }] = box.requests as [Record<string, unknown>];
+  const answer = box.answer.bind(box);
+  let ids = ["box7", "box8", "box1"];
+  box.answer = async (req, res) => {
+    const json = (status: number, value: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (req.url!.endsWith("/boxes")) return json(200, { boxes: ids.map((id) => ({ ...box.box(), id, workspace_key })) });
+    if (req.url!.includes("/box6/")) return json(500, { error: "box_error", message: "the disk is full" });
+    if (req.url!.includes("/box7/")) return json(410, { error: "box_ended" });
+    if (req.url!.includes("/box8/")) return json(200, { snapshots: [], runs: [1, 2, 3, 4, 5, 6, 7].map((n) => `old-run-${n}`) });
+    return answer(req, res);
+  };
+  const [known] = [...box.runs.keys()];
+  await finished(start(box, root, ["--resume", known!]), 4);
+  const other = await finished(start(box, root, ["--resume", "run-000000"]), 75);
+  assert.equal(other.text.err, `${unknown}. Known runs, newest first: old-run-7, old-run-6, old-run-5, old-run-4, old-run-3 and 3 more\nmergestorm: the state of the command is unknown\n`);
+
+  ids = ["box6", ...ids];
+  await finished(start(box, root, ["--resume", known!]), 4);
+  const unanswered = await finished(start(box, root, ["--resume", "run-000000"]), 75);
+  assert.equal(unanswered.text.err, "mergestorm: the disk is full\nmergestorm: the state of the command is unknown\n");
+});
+
+test("--resume brings files back once the command has ended, and a pattern without a match is no failure", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "lock.json": "1" });
+  const id = await lostRun(box, root, "echo built > out.txt; echo 2 > lock.json");
+  const run = await finished(start(box, root, ["--json", "--resume", id, "--fetch", "*.txt", "--fetch", "lock.json", "--fetch", "none/**"]), 0);
+  assert.deepEqual(["out.txt", "lock.json"].map((name) => readFileSync(path.join(root, name), "utf8")), ["built\n", "2\n"]);
+  assert.deepEqual(lastLine(run).fetch, { ...NOTHING_FETCHED, complete: true, written: 2, replaced: ["lock.json"], not_found: ["none/**"] });
+  assert.deepEqual(box.calls.filter((call) => !call.startsWith("GET ")), []);
+
+  writeFileSync(path.join(root, "lock.json"), "edited here");
+  const kept = await finished(start(box, root, ["--resume", id, "--fetch", "lock.json"]), 75);
+  assert.match(kept.text.err, /did not bring back "lock\.json": this worktree changed since the box got it[\s\S]*the command itself exited with 0; exiting with 75/);
+  assert.equal(readFileSync(path.join(root, "lock.json"), "utf8"), "edited here");
+});
+
+test("a run its machine cannot give back says why and does not name --resume", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const unknown = "mergestorm: the state of the command is unknown\n";
+  const said = async (status: number, error: string) => {
+    box.intercept = answersWith("GET /:id/http/runs/:run", status, error);
+    return (await finished(start(box, root, ["--", "true"]), 75)).text.err;
+  };
+  for (const reason of ["idle", "gave_way"]) {
+    box.boxFields = { end_reason: reason };
+    assert.equal(await said(410, "box_ended"), `mergestorm: the command was no longer running, but the machine ended before its result was read (${reason})\n${unknown}`);
+  }
+  assert.equal(await said(404, "run_not_found"), `mergestorm: the box does not know this run: it never started there, or 30 later runs have ended since\n${unknown}`);
+  assert.match(await said(401, "unauthorized"), /^mergestorm: API key invalid or revoked\..*\nmergestorm: the state of the command is unknown\n$/);
+});
+
+test("a forced stop that the box does not confirm names --resume", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const stop = "POST /:id/http/runs/:run/stop";
+  const unconfirmed = /^mergestorm: the box did not confirm the stop\nmergestorm: the command may still be running; read it with: mergestorm run --resume [0-9a-f-]{36}\n$/;
+  for (const [intercept, killWaitMs, said] of [
+    [answersWith(stop, 504, "box_no_answer"), 60_000, unconfirmed],
+    [(call: string) => call === stop, 20, unconfirmed],
+    [answersWith(stop, 410, "box_ended"), 60_000, /^$/],
+    [answersWith(stop, 404, "run_not_found"), 60_000, /^$/],
+  ] as const) {
+    box.intercept = intercept;
+    const run = start(box, root, ["--", "echo ready; exec sleep 30"], {}, undefined, killWaitMs);
+    await run.seen("ready");
+    run.signals.emit("SIGINT");
+    run.signals.emit("SIGINT");
+    await finished(run, 130);
+    assert.match(run.text.err, said);
+  }
+});
+
+test("a forced stop while the start is refused stops nothing and names no run", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const run = start(box, root, ["--", "true"]);
+  box.intercept = (call, res) => {
+    if (call !== "POST /:id/http/runs") return false;
+    run.signals.emit("SIGINT");
+    run.signals.emit("SIGINT");
+    return answersWith(call, 400, "invalid_request")(call, res);
+  };
+  await finished(run, 130);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(run.text.err, "mergestorm: stopped before the command ran\n");
+  assert.ok(!box.calls.includes("POST /:id/http/runs/:run/stop"));
+});
+
 test("--fetch brings matching files back whatever the exit code, relative to the current folder", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "app/a.txt": "a" });
@@ -616,6 +981,7 @@ test("--fetch brings matching files back whatever the exit code, relative to the
   assert.equal(await run.done, 3);
   assert.equal(readFileSync(path.join(root, "app/dist/out.js"), "utf8"), "built\n");
   assert.equal(existsSync(path.join(root, "app/other.txt")), false);
+  assert.equal([...box.runs.values()][0]!.request.fetch, true);
   assert.match(run.text.err, /brought back 1 file/);
   assert.match(run.text.err, /no file in the box matches app\/nothing \(for a folder: app\/nothing\/\*\*\)/);
 
@@ -630,10 +996,170 @@ test("--fetch brings matching files back whatever the exit code, relative to the
   assert.equal(existsSync(path.join(root, "../evil")), false);
 });
 
+test("a broad --fetch leaves hidden files in the box, names replaced source files and keeps an edit made here", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a", "lock.json": "1", ".github/ci.yml": "on: push" });
+  const broad = start(box, root, ["--fetch", "**", "--", "echo '{}' > .mcp.json; echo 2 > lock.json; echo new > new.txt"]);
+  assert.equal(await broad.done, 0);
+  assert.equal(existsSync(path.join(root, ".mcp.json")), false);
+  assert.equal(readFileSync(path.join(root, "lock.json"), "utf8"), "2\n");
+  assert.match(broad.text.err, /brought back 2 files; replaced lock\.json\n/);
+  assert.match(broad.text.err, /left "\.mcp\.json" in the box: a pattern that starts with \* or \? leaves out hidden names and git hooks\. Name them to bring them back, for example '\.github\/\*\*'\n/);
+
+  const named = start(box, root, ["--fetch", "**", "--fetch", ".mcp.json", "--", "echo '{}' > .mcp.json"]);
+  assert.equal(await named.done, 0);
+  assert.equal(readFileSync(path.join(root, ".mcp.json"), "utf8"), "{}\n");
+  assert.doesNotMatch(named.text.err, /in the box|replaced/);
+
+  const edited = start(box, root, ["--fetch", "*.txt", "--", `echo box > a.txt; echo mine > '${path.join(root, "a.txt")}'`]);
+  assert.equal(await edited.done, 75);
+  assert.equal(readFileSync(path.join(root, "a.txt"), "utf8"), "mine\n");
+  assert.match(edited.text.err, /did not bring back "a\.txt": it changed here while the command ran, so your version was kept\n/);
+});
+
+const NOTHING_FETCHED = { complete: false, written: 0, replaced: [], kept: [], hidden: [], failed: [], not_found: [], error: null };
+
+test("--json says which files came back", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a", "b.txt": "b" });
+  assert.equal(lastLine(await finished(start(box, root, ["--json", "--", "true"]), 0)).fetch, null);
+
+  const some = await finished(start(box, root, ["--json", "--fetch", "**", "--fetch", "none/**", "--", `echo 2 > a.txt; echo box > b.txt; echo '{}' > .mcp.json; echo mine > '${path.join(root, "b.txt")}'`]), 75);
+  const report = { ...NOTHING_FETCHED, written: 1, replaced: ["a.txt"], hidden: [".mcp.json"], failed: [{ path: "b.txt", reason: "it changed here while the command ran, so your version was kept" }], not_found: ["none/**"] };
+  assert.deepEqual(lastLine(some).fetch, report);
+
+  const nothing = await finished(start(box, root, ["--json", "--fetch", "none/**", "--", "true"]), 0);
+  assert.deepEqual(lastLine(nothing).fetch, { ...NOTHING_FETCHED, complete: true, not_found: ["none/**"] });
+
+  box.intercept = (call, res) => {
+    if (call !== "GET /:id/http/files") return false;
+    res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "too_many_files", message: "More than 5000 files match" }));
+    return true;
+  };
+  const refused = await finished(start(box, root, ["--json", "--fetch", "**", "--", "true"]), 75);
+  assert.deepEqual(lastLine(refused).fetch, { ...NOTHING_FETCHED, error: "could not bring the files back: More than 5000 files match" });
+  assert.match(refused.text.err, /mergestorm: could not bring the files back: More than 5000 files match\n/);
+});
+
+test("--fetch without a command brings files of an earlier run back, and the machine gets no sync and no run", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "app/a.txt": "a", "lock.json": "1" });
+  const app = path.join(root, "app");
+  await finished(start(box, app, ["--", "mkdir ../out; echo built > ../out/x.js; echo 2 > ../lock.json"]), 0);
+  box.calls.length = 0;
+  const run = await finished(start(box, app, ["--json", "--fetch", "../out/**", "--fetch", "../lock.json"]), 0);
+  assert.equal(readFileSync(path.join(root, "out/x.js"), "utf8"), "built\n");
+  assert.equal(readFileSync(path.join(root, "lock.json"), "utf8"), "2\n");
+  assert.deepEqual(box.calls, ["GET /", "GET /:id/http/state", "GET /:id/http/files", "GET /:id/http/files", "GET /:id/http/file", "GET /:id/http/file"]);
+  assert.match(run.text.err, /^mergestorm: brought back 2 files; replaced lock\.json\n\{/);
+  const { box_id, started, exit_code, fetch } = lastLine(run);
+  assert.deepEqual([box_id, started, exit_code, fetch], ["box1", false, 0, { ...NOTHING_FETCHED, complete: true, written: 2, replaced: ["lock.json"] }]);
+
+  const again = await finished(start(box, root, ["--fetch", "out/**", "--fetch", "lock.json"]), 0);
+  assert.equal(again.text.err, "mergestorm: every file that matches is here already\n");
+  assert.equal(box.runs.size, 1);
+});
+
+test("a fetch without a command keeps what was edited here since the last run, and writes what is new", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a", "b.txt": "b", "c.txt": "c" });
+  await finished(start(box, root, ["--", "echo box > a.txt; echo new > new.txt"]), 0);
+  writeFileSync(path.join(root, "b.txt"), "edited here");
+  const run = await finished(start(box, root, ["--json", "--fetch", "*.txt"]), 75);
+  assert.deepEqual(["a.txt", "b.txt", "c.txt", "new.txt"].map((name) => readFileSync(path.join(root, name), "utf8")), ["a", "edited here", "c", "new\n"]);
+  const { failed, ...rest } = lastLine(run).fetch as { failed: { path: string; reason: string }[] };
+  assert.deepEqual({ ...rest, failed: [] }, { ...NOTHING_FETCHED, written: 1 });
+  assert.deepEqual(failed.map(({ path: name }) => name).sort(), ["a.txt", "b.txt"]);
+  for (const { reason } of failed) assert.equal(reason, "this worktree changed since the box got it, so your version was kept; move it away and fetch again");
+  assert.doesNotMatch(run.text.err, /the command/);
+
+  rmSync(path.join(root, "a.txt"));
+  await finished(start(box, root, ["--fetch", "a.txt"]), 0);
+  assert.equal(readFileSync(path.join(root, "a.txt"), "utf8"), "box\n");
+});
+
+test("a fetch without a command exits with 75 when a pattern or a file has nothing to bring", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  await finished(start(box, root, ["--", "echo 1 > one.log; echo 2 > two.log"]), 0);
+  const empty = await finished(start(box, root, ["--json", "--fetch", "one.log", "--fetch", "dist"]), 75);
+  assert.equal(readFileSync(path.join(root, "one.log"), "utf8"), "1\n");
+  assert.deepEqual(lastLine(empty).fetch, { ...NOTHING_FETCHED, written: 1, not_found: ["dist"] });
+  assert.match(empty.text.err, /^mergestorm: no file in the box matches dist \(for a folder: dist\/\*\*\)\nmergestorm: brought back 1 file\n\{/);
+
+  box.intercept = (call, res) => {
+    if (call !== "GET /:id/http/file") return false;
+    res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: "box_error", message: "the disk is broken" }));
+    return true;
+  };
+  const broken = await finished(start(box, root, ["--fetch", "two.log"]), 75);
+  assert.equal(broken.text.err, 'mergestorm: did not bring back "two.log": the disk is broken\n');
+});
+
+test("a fetch without a command needs a running machine of that kind and starts none", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const answer = async (args: string[]) => (await finished(start(box, root, ["--fetch", "**", ...args]), 75)).text.err;
+  const none = "mergestorm: this worktree has no running machine, so there are no files to bring back. A Linux machine and its files end 2 minutes after the last use, an NVIDIA machine after 6\n";
+  assert.equal(await answer([]), none);
+  await finished(start(box, root, ["--", "true"]), 0);
+  assert.equal(await answer(["--size", "nvidia"]), "mergestorm: this worktree has no running NVIDIA machine, only a Linux one; leave out --size nvidia to bring files back from that one\n");
+  box.boxFields = { state: "waiting", waiting_for: "slot" };
+  assert.equal(await answer([]), none);
+  box.boxFields = { machine: "nvidia" };
+  await finished(start(box, root, ["--size", "nvidia", "--", "true"]), 0);
+  assert.equal(await answer([]), "mergestorm: this worktree has no running Linux machine, only an NVIDIA one; add --size nvidia to bring files back from that one\n");
+  await finished(start(box, root, ["--size", "nvidia", "--fetch", "a.txt"]), 0);
+  box.calls.length = 0;
+  box.intercept = (call, res) => {
+    if (call !== "GET /:id/http/state") return false;
+    res.writeHead(410, { "content-type": "application/json" }).end(JSON.stringify({ error: "box_ended" }));
+    return true;
+  };
+  assert.equal(await answer(["--size", "nvidia"]), none);
+  assert.deepEqual(box.calls, ["GET /", "GET /:id/http/state"]);
+});
+
+test("Ctrl-C ends a fetch without a command and leaves no half file", async (t) => {
+  for (const [stuck, files] of [["GET /", []], ["GET /:id/http/files", []], ["GET /:id/http/file", ["small.log"]]] as const) {
+    const box = await startBox(t);
+    const root = worktree(t, { "a.txt": "a" });
+    await finished(start(box, root, ["--", "echo 1 > large.log; echo 2 > small.log"]), 0);
+    let reached = () => {};
+    const waiting = new Promise<void>((resolve) => (reached = resolve));
+    box.intercept = (call, res) => {
+      if (call !== stuck || res.req.url!.includes("small.log")) return false;
+      if (call === "GET /:id/http/file") res.write("1");
+      setTimeout(reached, 50);
+      return true;
+    };
+    const run = start(box, root, ["--json", "--fetch", "*.log"]);
+    await waiting;
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && !files.every((name) => existsSync(path.join(root, name)))) await new Promise((resolve) => setTimeout(resolve, 5));
+    run.signals.emit("SIGINT");
+    await finished(run, 130);
+    assert.match(run.text.err, /mergestorm: stopped before every file came back\n\{[^\n]*\n$/);
+    assert.deepEqual(lastLine(run).fetch, { ...NOTHING_FETCHED, written: files.length, error: "stopped before every file came back" });
+    assert.deepEqual(readdirSync(root).sort(), [".git", "a.txt", ...files]);
+    assert.deepEqual(run.exits, [130]);
+  }
+});
+
+test("a time limit over 6 hours is cut, and the run says so", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  const long = await finished(start(box, root, ["--timeout", "90000", "--", "true"]), 0);
+  assert.equal(long.text.err, "mergestorm: a command can run for 6 hours at most, so --timeout is 21600\n");
+  const longest = await finished(start(box, root, ["--timeout", "21600", "--", "true"]), 0);
+  assert.equal(longest.text.err, "");
+  assert.deepEqual([...box.runs.values()].map(({ request }) => request.timeout_seconds), [21600, 21600]);
+});
+
 test("wrong input is refused before anything is asked of the server", async (t) => {
   const box = await startBox(t);
   const root = worktree(t, { "a.txt": "a" });
-  for (const args of [["--env", "NOT_SET_HERE", "--", "ls"], ["--fetch", "../x", "--", "ls"]]) {
+  for (const args of [["--env", "NOT_SET_HERE", "--", "ls"], ["--fetch", "../x", "--", "ls"], ["--fetch", "../x"], ["--resume", "run-000000", "--fetch", "../x"]]) {
     await assert.rejects(start(box, root, args).done, (error: unknown) => error instanceof CommandError && error.exitCode === 2);
   }
   const plain = realpathSync(mkdtempSync(path.join(tmpdir(), "mg-plain-")));
@@ -641,7 +1167,36 @@ test("wrong input is refused before anything is asked of the server", async (t) 
   const outside = start(box, plain, ["--", "ls"]);
   assert.equal(await outside.done, 75);
   assert.match(outside.text.err, /not inside a git worktree[\s\S]*the command did not run/);
+  const fetchOutside = start(box, plain, ["--fetch", "**"]);
+  assert.equal(await fetchOutside.done, 75);
+  assert.match(fetchOutside.text.err, /not inside a git worktree/);
+  assert.doesNotMatch(fetchOutside.text.err, /the command did not run/);
+  const resumedOutside = await finished(start(box, plain, ["--resume", "run-000000"]), 75);
+  assert.match(resumedOutside.text.err, /not inside a git worktree/);
   assert.deepEqual(box.calls, []);
+});
+
+test("a variable that starts with MERGESTORM_ never leaves this computer", async (t) => {
+  const box = await startBox(t);
+  const root = worktree(t, { "a.txt": "a" });
+  for (const [name, env] of [
+    ["MERGESTORM_API_KEY", { MERGESTORM_API_KEY: "msk_live_mine" }],
+    ["MERGESTORM_API_KEY", {}],
+    ["mergestorm_api_key", { mergestorm_api_key: "msk_live_mine" }],
+  ] as const) {
+    await assert.rejects(start(box, root, ["--env", name, "--", "env"], env).done, (error: unknown) => {
+      assert.ok(error instanceof CommandError);
+      assert.equal(error.exitCode, 2);
+      assert.equal(error.message.split("\n")[0], `--env ${name}: variables that start with MERGESTORM_ stay on this computer`);
+      assert.doesNotMatch(error.message, /msk_live_mine/);
+      return true;
+    });
+  }
+  assert.deepEqual(box.calls, []);
+
+  const others = start(box, root, ["--env", "API_TOKEN", "--env", "MY_MERGESTORM_FLAG", "--", "echo $API_TOKEN $MY_MERGESTORM_FLAG"], { API_TOKEN: "t1", MY_MERGESTORM_FLAG: "on" });
+  assert.equal(await others.done, 0);
+  assert.equal(others.text.out, "t1 on\n");
 });
 
 test("a box of another size is named only when a size was asked for", async (t) => {
@@ -711,17 +1266,17 @@ test("the installed command passes on a real Ctrl-C and exits with the command's
   assert.equal(err, "");
 });
 
-function runThatNeverHearsBack(root: string, api: string, flags: string[] = [], temp = tmpdir()) {
+function runThatNeverHearsBack(root: string, api: string, args: string[] = ["--", "true"], temp = tmpdir()) {
   const script = `
     import { cmdRun } from ${JSON.stringify(new URL("./run.ts", import.meta.url).href)};
     const never = () => new Promise(() => {});
     const box = { id: "box1", workspace_key: "k", label: "l", size: 2, state: "running", waiting_for: null, requested_at: "", end_reason: null };
-    const base = { request: async () => box, get: async () => box, state: async () => ({ snapshots: [], runs: [] }), sync: async () => {}, startRun: never, stopRun: never };
-    cmdRun(${JSON.stringify([...flags, "--", "true"])}, { loadConfig: async () => ({}), createApi: () => ({ ...base, ${api} }) }).catch((error) => {
+    const base = { request: async () => box, get: async () => box, inUse: async () => box, state: async () => ({ snapshots: [], runs: [] }), sync: async () => {}, startRun: never, stopRun: never };
+    cmdRun(${JSON.stringify(args)}, { loadConfig: async () => ({}), createApi: () => ({ ...base, ${api} }) }).catch((error) => {
       process.exitCode = error.exitCode ?? 1;
     });
   `;
-  return spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script], { cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: temp } });
+  return spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script], { cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: temp }, timeout: 30_000, killSignal: "SIGKILL" });
 }
 
 test("forced exit and a stalled request release the pending snapshot without waiting for the server", (t) => {
@@ -733,7 +1288,7 @@ test("forced exit and a stalled request release the pending snapshot without wai
     ["never", 75],
     ['() => { process.emit("SIGINT"); process.emit("SIGINT"); return never(); }', 130],
   ] as const) {
-    const result = runThatNeverHearsBack(root, `request: ${request}`, [], temp);
+    const result = runThatNeverHearsBack(root, `request: ${request}`, undefined, temp);
     assert.equal(result.status, code, result.stderr);
     assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("mergestorm-run-")), []);
   }
@@ -745,11 +1300,17 @@ test("a run whose process has nothing left to wait for exits with 75, never 0", 
   assert.equal(waiting.status, 75, waiting.stderr);
   assert.match(waiting.stderr, /waiting for a free machine\nmergestorm: this run stopped before it had a result\nmergestorm: the command did not run\n$/);
 
-  const started = runThatNeverHearsBack(root, "", ["--json"]);
+  const started = runThatNeverHearsBack(root, "", ["--json", "--", "true"]);
   assert.equal(started.status, 75, started.stderr);
-  assert.match(started.stderr, /mergestorm: the state of the command is unknown\n/);
-  const summary = JSON.parse(started.stderr.trim().split("\n").at(-1)!) as { exit_code: number; started: boolean };
+  const summary = JSON.parse(started.stderr.trim().split("\n").at(-1)!) as { exit_code: number; started: boolean; run_id: string };
   assert.deepEqual([summary.exit_code, summary.started], [75, true]);
+  assert.match(started.stderr, new RegExp(`mergestorm: the state of the command is unknown\nmergestorm: the command may still be running; read it with: mergestorm run --resume ${summary.run_id}\n`));
+
+  const fetching = runThatNeverHearsBack(root, "list: never", ["--json", "--fetch", "**"]);
+  assert.equal(fetching.status, 75, fetching.stderr);
+  const [reason, line] = fetching.stderr.trim().split("\n") as [string, string];
+  assert.equal(reason, "mergestorm: this run stopped before it had a result");
+  assert.equal((JSON.parse(line) as { fetch: { error: string } }).fetch.error, "this run stopped before it had a result");
 });
 
 test("a finished run leaves no exit guard behind", async (t) => {

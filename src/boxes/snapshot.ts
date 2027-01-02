@@ -1,6 +1,8 @@
 import { copyFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isInsideFolder } from "../inside-folder.js";
+import { FETCH_DRAFT_PREFIX } from "./fetch-files.js";
 import { gitText, runGit, splitNul } from "./git-run.js";
 import { looksLikeSecretFile } from "./secret-files.js";
 
@@ -30,6 +32,8 @@ const SNAPSHOT_IDENTITY = {
   GIT_COMMITTER_DATE: "2000-01-01T00:00:00 +0000",
 };
 const SUBMODULE_MODE = "160000";
+const SKIPPED_BY_SPARSE_CHECKOUT = "S ";
+const ALL_BUT_FETCH_DRAFTS = ["--", ".", `:(exclude,glob)**/${FETCH_DRAFT_PREFIX}*`];
 
 export async function findWorktree(cwd: string, signal?: AbortSignal): Promise<Worktree> {
   let root: string;
@@ -62,6 +66,21 @@ async function copyIndexKeepingItsAge(root: string, copy: string, env: NodeJS.Pr
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     await runGit(["read-tree", "HEAD"], { cwd: root, signal, env });
+  }
+}
+
+async function onlySkippedFiles(root: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<boolean> {
+  const files = splitNul(await runGit(["ls-files", "-t", "-c", "-o", "--exclude-standard", "-z", ...ALL_BUT_FETCH_DRAFTS], { cwd: root, env, signal }));
+  return files.length > 0 && files.every((file) => file.startsWith(SKIPPED_BY_SPARSE_CHECKOUT));
+}
+
+async function addWorktree(root: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+  const settings = ["-c", "advice.addEmbeddedRepo=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false"];
+  try {
+    await runGit([...settings, "add", "-A", ...ALL_BUT_FETCH_DRAFTS], { cwd: root, env, signal });
+  } catch (error) {
+    const nothingToAdd = await onlySkippedFiles(root, env, signal).catch(() => false);
+    if (!nothingToAdd) throw error;
   }
 }
 
@@ -104,8 +123,7 @@ export async function takeSnapshot(root: string, signal?: AbortSignal): Promise<
   const head = await headCommit(root, signal);
   const original = path.resolve(root, await gitText(["rev-parse", "--git-path", "objects"], { cwd: root, signal }));
   const temp = await realpath(tmpdir());
-  const relative = path.relative(await realpath(root), temp);
-  if (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)) {
+  if (isInsideFolder(await realpath(root), temp)) {
     throw new Error("Choose a temporary directory outside the worktree before taking a snapshot.");
   }
   const scratch = await mkdtemp(path.join(temp, "mergestorm-run-"));
@@ -116,9 +134,9 @@ export async function takeSnapshot(root: string, signal?: AbortSignal): Promise<
     await mkdir(path.join(objectDirectory, "info"), { recursive: true });
     await writeFile(path.join(objectDirectory, "info", "alternates"), JSON.stringify(original) + "\n");
     const index = path.join(scratch, "index");
-    const env = { ...process.env, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: objectDirectory };
+    const env = { ...process.env, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: objectDirectory, GIT_LITERAL_PATHSPECS: "0" };
     await copyIndexKeepingItsAge(root, index, env, signal);
-    await runGit(["-c", "advice.addEmbeddedRepo=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "add", "-A"], { cwd: root, env, signal });
+    await addWorktree(root, env, signal);
     const { withheld, changedBlobs } = await prepareChanges(root, head, env, signal);
     const submodules = await submodulePaths(root, env, signal);
     const lfsFiles = splitNul(await runGit(["ls-files", "-z", "--", ":(attr:filter=lfs)"], { cwd: root, env, signal }));

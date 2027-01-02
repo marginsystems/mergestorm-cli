@@ -9,6 +9,8 @@ import {
   parseSettingsArgs,
   SETTINGS_FLAGS,
 } from "./settings.js";
+import { ACME, GLOBEX, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { withTeam } from "../team-choice.js";
 
 const STRIP_ANSI = /\u001b\[[0-9;]*m/g;
 const stripAnsi = (s: string): string => s.replace(STRIP_ANSI, "");
@@ -18,6 +20,7 @@ const SETTINGS_BODY = {
   cyclone_patch_bot_logins: ["mergestorm-vortex"],
   vortex_bot_skip_check: "none" as const,
   vortex_findings_check: "neutral" as const,
+  vortex_review_language: "en" as const,
   cyclone_patch_failure_check: "failure" as const,
   auto_review_enabled: true,
   auto_patch_enabled: false,
@@ -30,6 +33,7 @@ const SETTINGS_BODY = {
   review_unit_land_prs_enabled: true,
   cyclone_skip_ci_enabled: true,
   cyclone_patch_unverified_languages: false,
+  cyclone_patch_human_reviews: false,
   vortex_auto_overflow_enabled: false,
   vortex_skip_all_clear_comments: false,
   vortex_show_secondary_findings: true,
@@ -37,6 +41,7 @@ const SETTINGS_BODY = {
   vortex_governance_specialist_enabled: false,
   vortex_swarm_mode: "off" as const,
   vortex_swarm_max_enabled: false,
+  vortex_swarm_trials_enabled: true,
   auto_land_default: false,
   auto_land_ignored_bots: false,
   auto_land_settle_seconds: 60,
@@ -48,6 +53,7 @@ const SETTINGS_BODY = {
   merge_queue_merge_commits: false,
   issue_review_enabled: false,
   issue_auto_review_enabled: true,
+  comment_requests_from_writers: true,
 };
 
 // --- parseSettingsArgs --------------------------------------------------------
@@ -61,6 +67,8 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--cyclone-skip-ci=on"], "patch", { cyclone_skip_ci_enabled: true }],
     [["--cyclone-patch-unverified", "on"], "all", { json: false, patch: { cyclone_patch_unverified_languages: true } }],
     [["--cyclone-patch-unverified=off"], "patch", { cyclone_patch_unverified_languages: false }],
+    [["--patch-human-reviews", "on"], "all", { json: false, patch: { cyclone_patch_human_reviews: true } }],
+    [["--comment-requests", "off"], "all", { json: false, patch: { comment_requests_from_writers: false } }],
     [["--auto-land", "on"], "all", { json: false, patch: { auto_land_default: true } }],
     [["--auto-land=off"], "patch", { auto_land_default: false }],
     [["--auto-land-bots", "on"], "all", { json: false, patch: { auto_land_ignored_bots: true } }],
@@ -100,10 +108,18 @@ test("parseSettingsArgs maps each flag, in both value forms, to its settings pat
     [["--vortex-skip-check", "neutral", "--vortex-findings=failure", "--cyclone-fail-check", "neutral"], "patch",
       { vortex_bot_skip_check: "neutral", vortex_findings_check: "failure", cyclone_patch_failure_check: "neutral" }],
     [["--vortex-findings", "success"], "patch", { vortex_findings_check: "success" }],
+    [["--review-language", "ja"], "all", { json: false, patch: { vortex_review_language: "ja" } }],
+    [["--review-language=pt-BR"], "patch", { vortex_review_language: "pt-BR" }],
+    [["--review-language", "pt-br"], "patch", { vortex_review_language: "pt-BR" }],
+    [["--review-language=ZH-HANS"], "patch", { vortex_review_language: "zh-Hans" }],
+    [["--repo", "acme/app", "--review-language", "de"], "repo", { owner: "acme", repo: "app", patch: { vortex_review_language: "de" } }],
+    [["--repo=acme/app", "--review-language=PT-br"], "repo", { owner: "acme", repo: "app", patch: { vortex_review_language: "pt-BR" } }],
+    [["--repo=acme/app", "--review-language", "inherit"], "repo", { owner: "acme", repo: "app", patch: { vortex_review_language: null } }],
     [["--swarm", "on"], "patch", { vortex_swarm_mode: "on" }],
     [["--swarm=off"], "patch", { vortex_swarm_mode: "off" }],
     [["--swarm-max", "on"], "patch", { vortex_swarm_max_enabled: true }],
     [["--swarm-max=off"], "patch", { vortex_swarm_max_enabled: false }],
+    [["--swarm-trials", "off"], "patch", { vortex_swarm_trials_enabled: false }],
   ];
   for (const [args, part, expected] of rows) {
     const parsed = parseSettingsArgs(args);
@@ -119,6 +135,8 @@ test("parseSettingsArgs rejects bad values, out-of-range numbers, and unknown or
   const settle = usage(/15 through 300/);
   const onOff = usage(/takes on or off/);
   const anyUsage = usage(/./);
+  const language = usage(/^--review-language takes a language code\. Codes: en, ar, .*pt-BR, .*vi\.$/);
+  const repoLanguage = usage(/^--review-language takes a language code, or inherit, with --repo\. Codes: en, ar, .*vi\.$/);
   const rows: Array<[string[], (err: unknown) => boolean]> = [
     [["--merge-queue-batch-size"], batchSize],
     [["--merge-queue-batch-size", "1"], batchSize],
@@ -147,6 +165,12 @@ test("parseSettingsArgs rejects bad values, out-of-range numbers, and unknown or
     [["--vortex-skip-check", "on"], anyUsage],
     [["--cyclone-fail-check"], anyUsage],
     [["--cyclone-fail-check", "success"], anyUsage],
+    [["--review-language"], language],
+    [["--review-language="], language],
+    [["--review-language", "japanese"], language],
+    [["--review-language", "inherit"], language],
+    [["--repo", "acme/app", "--review-language"], repoLanguage],
+    [["--repo", "acme/app", "--review-language", "on"], repoLanguage],
     [["--swarm", "max"], anyUsage],
     [["--swarm"], anyUsage],
   ];
@@ -363,6 +387,8 @@ test("human settings show stored enums and comma-separated or empty lists", () =
   assert.match(text, /Ignored bot logins\s+renovate, dependabot/);
   assert.match(text, /Vortex bot skip check\s+none/);
   assert.match(text, /Vortex findings check\s+neutral/);
+  assert.match(text, /Review language\s+en$/m);
+  assert.match(formatSettingsLines({ ...SETTINGS_BODY, vortex_review_language: "pt-BR" }).join("\n"), /Review language\s+pt-BR$/m);
   assert.match(text, /Cyclone patch failure check\s+failure/);
   assert.match(formatSettingsLines({ ...SETTINGS_BODY, ignored_bot_logins: [] }).join("\n"), /Ignored bot logins\s+\(empty\)/);
   assert.match(text, /Bots Cyclone patches\s+mergestorm-vortex/);
@@ -373,11 +399,13 @@ test("human settings mark newer kind rows missing from an older API as unavailab
   delete olderSettings.ignored_bot_logins;
   delete olderSettings.vortex_bot_skip_check;
   delete olderSettings.vortex_findings_check;
+  delete olderSettings.vortex_review_language;
   delete olderSettings.cyclone_patch_failure_check;
   const text = formatSettingsLines(olderSettings as Parameters<typeof formatSettingsLines>[0]).join("\n");
   assert.match(text, /Ignored bot logins\s+\(unavailable\)/);
   assert.match(text, /Vortex bot skip check\s+\(unavailable\)/);
   assert.match(text, /Vortex findings check\s+\(unavailable\)/);
+  assert.match(text, /Review language\s+\(unavailable\)/);
   assert.match(text, /Cyclone patch failure check\s+\(unavailable\)/);
   assert.doesNotMatch(text, /Ignored bot logins\s+off/);
 });
@@ -455,7 +483,7 @@ test("ignore bot operations discard legacy invalid stored logins", async () => {
 
 test("Config tab excludes enum and login rows", () => {
   const rows = buildConfigRows(SETTINGS_BODY);
-  for (const key of ["ignored_bot_logins", "vortex_bot_skip_check", "vortex_findings_check", "cyclone_patch_failure_check"]) {
+  for (const key of ["ignored_bot_logins", "vortex_bot_skip_check", "vortex_findings_check", "vortex_review_language", "cyclone_patch_failure_check"]) {
     assert.ok(!rows.some((row) => row.key === key));
   }
   assert.ok(rows.some((row) => row.key === "vortex_skip_all_clear_comments"));
@@ -513,7 +541,7 @@ test("parseSettingsArgs with --repo sets or clears that repository's merge queue
   });
   assert.throws(
     () => parseSettingsArgs(["--repo", "acme/app", "--auto-fix-ci", "on"]),
-    /--merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits, --issue-review and --issue-auto-review can be set\./,
+    /--merge-queue-lands-alone, --merge-queue-overdrive, --merge-queue-stewardess, --merge-queue-merge-commits, --issue-review, --issue-auto-review, --comment-requests and --review-language can be set\./,
   );
 });
 
@@ -549,6 +577,22 @@ test("cmdSettings --repo with a flag PATCHes that repository and prints the stor
   assert.match(text, /Auto land ignored bots without a review\s+on/);
 });
 
+test("cmdSettings --repo sets or clears that repository's review language and prints it", async () => {
+  useTestEnv();
+  originalFetch = globalThis.fetch;
+  const sent: unknown[] = [];
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    sent.push(body);
+    return Response.json({ ...REPO_BODY, ...body });
+  };
+  const set = await captureLog(() => cmdSettings(["--repo", "acme/app", "--review-language", "pt-br"]));
+  assert.match(set, /Review language\s+pt-BR/);
+  const cleared = await captureLog(() => cmdSettings(["--repo", "acme/app", "--review-language", "inherit"]));
+  assert.match(cleared, /Review language\s+inherit \(follows the account\)/);
+  assert.deepEqual(sent, [{ vortex_review_language: "pt-BR" }, { vortex_review_language: null }]);
+});
+
 test("cmdSettings --repo without a flag shows only that repository", async () => {
   useTestEnv();
   originalFetch = globalThis.fetch;
@@ -561,7 +605,10 @@ test("cmdSettings --repo without a flag shows only that repository", async () =>
     );
   };
   const text = await captureLog(() => cmdSettings(["--repo", "Acme/App", "--json"]));
-  assert.deepEqual(urls, ["GET https://api.example.test/api/v1/settings/repos"]);
+  assert.deepEqual(urls, [
+    "GET https://api.example.test/api/v1/settings?owner=Acme&repo=App",
+    "GET https://api.example.test/api/v1/settings/repos",
+  ]);
   assert.deepEqual(JSON.parse(text), REPO_BODY);
 });
 
@@ -608,4 +655,27 @@ test("cmdSettings --repos fails on a reply without a repository list instead of 
     cmdSettings(["--repos", "--json"]),
     (err: unknown) => err instanceof CommandError && /unexpected shape/.test(err.message),
   );
+});
+
+test("settings and its repository list say which team they belong to", async (t) => {
+  await signedIn(t);
+  teamServer(t, { answer: ({ route }) => ({ body: route.endsWith("/repos") ? { repos: [REPO_BODY] } : SETTINGS_BODY }) });
+  await withTeam("Acme", async () => {
+    for (const args of [[], ["--repos"]]) {
+      assert.match(await printed(() => cmdSettings(args)), /Team {2}Acme \(member\)$/);
+      const shown = JSON.parse(await printed(() => cmdSettings([...args, "--json"]))) as { workspace: unknown };
+      assert.deepEqual(shown.workspace, { type: "team", ...ACME });
+    }
+  });
+});
+
+test("cmdSettings --repo reads the repository in the team that has it", async (t) => {
+  await signedIn(t);
+  const calls = teamServer(t, {
+    ownerOf: ({ route }) => (route.includes("owner=acme") ? GLOBEX.id : null),
+    answer: ({ route, team }) => ({ body: route.endsWith("/repos") ? { repos: team === GLOBEX.id ? [REPO_BODY] : [] } : SETTINGS_BODY }),
+  });
+  assert.deepEqual(JSON.parse(await printed(() => cmdSettings(["--repo", "acme/app", "--json"]))), REPO_BODY);
+  assert.equal(calls.find(({ route }) => route.endsWith("/repos"))?.team, GLOBEX.id);
+  await assert.rejects(cmdSettings(["--repo", "initech/app"]), (err: unknown) => err instanceof CommandError && /choose the team: Acme, Globex Labs/.test(err.message));
 });

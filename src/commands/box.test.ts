@@ -48,7 +48,7 @@ test("box list prints one row a box, or the raw list", async () => {
     formatBoxes(boxes, NOW),
     ["ID  LABEL        STATE             SIZE    AGE", "b1  shop         running           4 vCPU  1h 5m", "b2  cart (shop)  waiting (server)  8 vCPU  <1m"].join("\n"),
   );
-  assert.match(formatBoxes([box({ machine: "nvidia" })], NOW), /^b1 +shop +running +NVIDIA L4 +1h 5m$/m);
+  assert.match(formatBoxes([box({ machine: "nvidia" })], NOW), /^b1 +shop +running +NVIDIA GPU +1h 5m$/m);
   assert.equal(ageLabel("2026-12-23T11:18:00Z", NOW), "42m");
   const { printed, run } = setup(boxes);
   await run("list", "--json");
@@ -56,6 +56,30 @@ test("box list prints one row a box, or the raw list", async () => {
   const none = setup([]);
   await none.run("list");
   assert.match(none.printed[0]!, /^No boxes/);
+});
+
+test("box list shows the Surge minutes and the hold of each machine when the server sends them", () => {
+  const unknown = JSON.parse('{"surge_minutes":4,"billing_hold":"later\\u001b[31m"}') as Partial<Box>;
+  const boxes = [
+    box({ surge_minutes: 6, billing_hold: null }),
+    box({ id: "b2", size: 4, surge_minutes: 120, billing_hold: "balance" }),
+    box({ id: "b3", surge_minutes: 2, billing_hold: "cap" }),
+    box({ id: "b4", state: "waiting", waiting_for: "slot", surge_minutes: 0, billing_hold: null }),
+    box({ id: "b5", surge_minutes: null }),
+    box({ id: "b6", ...unknown }),
+  ];
+  assert.equal(
+    formatBoxes(boxes, NOW),
+    [
+      "ID  LABEL  STATE                            SIZE    AGE    SURGE MINUTES",
+      "b1  shop   running                          4 vCPU  1h 5m  6",
+      "b2  shop   running (no Surge minutes left)  8 vCPU  1h 5m  120",
+      "b3  shop   running (spend cap reached)      4 vCPU  1h 5m  2",
+      "b4  shop   waiting (slot)                   4 vCPU  1h 5m  0",
+      "b5  shop   running                          4 vCPU  1h 5m  -",
+      "b6  shop   running (later)                  4 vCPU  1h 5m  4",
+    ].join("\n"),
+  );
 });
 
 test("box stop takes an id or this worktree's box, and leaves the others alone", async (t) => {
@@ -77,7 +101,7 @@ test("box stop ends the worktree's Linux box and its NVIDIA box, and says which"
   const { stopped, printed, run } = setup([linux, box({ id: "other" }), card], root);
   await run("stop");
   assert.deepEqual(stopped, ["one", "two"]);
-  assert.deepEqual(printed, ["Stopped one (shop)", "Stopped two (shop, NVIDIA L4)"]);
+  assert.deepEqual(printed, ["Stopped one (shop)", "Stopped two (shop, NVIDIA GPU)"]);
 });
 
 test("a box that cannot be stopped does not keep the other one running, and both are named", async (t) => {
@@ -88,7 +112,7 @@ test("a box that cannot be stopped does not keep the other one running, and both
   const stop = api.stop;
   api.stop = async (id) => (id === "one" ? Promise.reject(new BoxApiError("Lost the connection", { status: 0 })) : stop(id));
   await assert.rejects(run("stop"), (error: unknown) => error instanceof CommandError && error.message === "Did not stop one (shop): Lost the connection");
-  assert.deepEqual([stopped, printed], [["two"], ["Stopped two (shop, NVIDIA L4)"]]);
+  assert.deepEqual([stopped, printed], [["two"], ["Stopped two (shop, NVIDIA GPU)"]]);
 });
 
 test("wrong arguments stop nothing", async () => {

@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { CommandError } from "./errors.js";
+import { namedTeamChoice, teamIsIgnored, type TeamChoice } from "./team-choice.js";
+import { forgetTeam, moveTeam, readSavedTeam } from "./team-store.js";
 
 export const DEFAULT_API = "https://api.mergestorm.ai";
 
@@ -15,6 +17,7 @@ export type Config = {
   ignoreEnv?: boolean;
   account?: string;
   client?: string;
+  team?: TeamChoice;
 };
 
 export type StoredAccount = {
@@ -212,7 +215,22 @@ export function configFor(store: AccountStore, name: string | undefined): Config
 
 export async function loadConfig(): Promise<Config> {
   const store = await readStore();
-  return configFor(store, selectAccountName(store, requestedAccount(store)));
+  const cfg = configFor(store, selectAccountName(store, requestedAccount(store)));
+  const team = await teamFor(cfg);
+  return team ? { ...cfg, team } : cfg;
+}
+
+export function savedLogin(cfg: Config): string | undefined {
+  return cfg.account && cfg.apiKey && resolveApiKey(cfg) === cfg.apiKey ? cfg.account : undefined;
+}
+
+async function teamFor(cfg: Config): Promise<TeamChoice | undefined> {
+  if (teamIsIgnored()) return undefined;
+  const named = namedTeamChoice(cfg.ignoreEnv);
+  if (named) return named;
+  const login = savedLogin(cfg);
+  const saved = login ? await readSavedTeam(mergestormHome(), login) : null;
+  return saved ? { source: "saved", ...saved } : undefined;
 }
 
 export function accountLimitMessage(store: AccountStore): string {
@@ -248,6 +266,7 @@ export async function removeAccount(name: string): Promise<AccountStore> {
   delete store.accounts[name];
   if (store.activeAccount === name) store.activeAccount = accountNames(store)[0];
   await writeStore(store);
+  await forgetTeam(mergestormHome(), name);
   return store;
 }
 
@@ -262,6 +281,7 @@ export async function renameAccount(from: string, to: string): Promise<AccountSt
   store.accounts[to] = account;
   if (store.activeAccount === from) store.activeAccount = to;
   await writeStore(store);
+  await moveTeam(mergestormHome(), from, to);
   return store;
 }
 

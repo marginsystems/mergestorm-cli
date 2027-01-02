@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { isInsideFolder } from "./inside-folder.js";
 
 export function git(args: string[], cwd = process.cwd(), env?: NodeJS.ProcessEnv): string {
   try {
@@ -40,6 +41,16 @@ export function repoRoot(cwd = process.cwd()): string {
   return realpathSync(git(["rev-parse", "--show-toplevel"], cwd).trim());
 }
 
+export function uploadDiffArgs(base: string, head: string, specs: string[] = []): string[] {
+  return [
+    "-c", "core.quotePath=false",
+    "-c", "diff.relative=false",
+    "-c", "diff.suppressBlankEmpty=false",
+    "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
+    "--end-of-options", `${base}...${head}`, "--", ...specs,
+  ];
+}
+
 /**
  * Repo-root-relative names of files changed between base and head that resolve
  * inside the sandbox root. Bounds both the uploaded file contents and the diff
@@ -58,7 +69,7 @@ export async function changedNamesInSandbox(
   // -z disables core.quotePath quoting and NUL-terminates names, so paths with
   // spaces or non-ASCII characters survive the split verbatim.
   const names = git(
-    ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--diff-filter=ACMRDT", "--end-of-options", `${base}...${head}`],
+    ["-c", "diff.relative=false", "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--diff-filter=ACMRDT", "--end-of-options", `${base}...${head}`],
     cwd,
   )
     .split("\0")
@@ -85,8 +96,7 @@ export async function changedNamesInSandbox(
       }
       real = path.join(realAncestor, path.relative(ancestor, abs));
     }
-    const relToBound = path.relative(bound, real);
-    if (relToBound === ".." || relToBound.startsWith(`..${path.sep}`)) {
+    if (!isInsideFolder(bound, real)) {
       console.warn(
         `Warning: skipping ${name} for review upload: it resolves outside the ${
           sandboxRoot ? "sandbox root" : "repo root"

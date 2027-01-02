@@ -29,7 +29,7 @@ After install, both `mergestorm` and `mg` invoke the same CLI.
 
 ## Source
 
-This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.107`, …).
+This repository is the public source for the [`mergestorm`](https://www.npmjs.com/package/mergestorm) npm package (MIT). Tags match npm versions (`v0.3.108`, …).
 
 ```bash
 git clone https://github.com/marginsystems/mergestorm-cli.git
@@ -50,12 +50,12 @@ On a TTY, bare `mergestorm` (or `mergestorm shell`) opens a branded REPL: a comp
 
 ```
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.107                                            │
+│  ▀▀▀▀▀▀▀▀▀▀▘  mergestorm v0.3.108                                            │
 │ ▀▀▀▀▀▀▀▀▀     ● msk_live_… · maelstrom                                       │
 │  ▀▀▀▀▀▀       [████████░░░░░░░░░░░░░░░░░░░░░░] 25% used                      │
 │   ▝▀▀▀▀▀      local reviews + stacked PRs · mergestorm.ai                    │
 │     ▝▀▀▘      review a diff · usage for tabs · /help for all commands        │
-│       ▀       New in v0.3.107: One review thread per PR in Actions           │
+│       ▀       New in v0.3.108: Work in your teams with `mg team`             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 mergestorm
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -88,6 +88,9 @@ mergestorm logout               Log out of the active account (or --account <nam
 mergestorm account list [--json]  Saved accounts (up to 3), the active one marked
 mergestorm account use <name>   Make <name> the active account
 mergestorm account remove <name>  Log out of <name> and revoke its key
+mergestorm team [--json]        The team in use
+mergestorm team list [--json]   Your teams and your role in each
+mergestorm team use <name|id|personal>  Team for commands that name no repository, saved for this login
 mergestorm review [base] [head] Review git diff base...head (default: origin/HEAD or main or master)
 mergestorm run [options] -- <command>  Run tests or builds on Mergestorm Cloud using Surge minutes
 mergestorm box list [--json]    Mergestorm machines that run or wait for your worktrees
@@ -103,6 +106,7 @@ mergestorm whoami [--json]      Active account, key prefix, plan, API base, conf
 mergestorm settings [--json]    Read or update account/repo automation toggles (`--repos`, `--repo <owner>/<repo>`; `mergestorm --help` lists every flag)
 mergestorm settings --swarm on|off  Run the account's pull request reviews in Swarm mode (a paid plan, or pack credits that remain)
 mergestorm settings --swarm-max on|off  Swarm plus a search of the rest of the repository for what the change breaks (charged by usage, more than Swarm)
+mergestorm settings --review-language <code>  Language of Vortex review comments, summaries and suggested fixes on GitHub, such as ja or pt-BR (default en; your code stays unchanged; translated reviews use some extra credits; `--repo <owner>/<repo> --review-language <code>|inherit` for one repository)
 mergestorm memory list|search|add|update|delete|mode  Manage saved Mergestorm memories (`--json`)
 mergestorm skill install [name ...] --claude|--cursor|--agents  Copy the Mergestorm skills into this repo (`mergestorm-run` only by name)
 mergestorm thread <slug>        Jobs in a review thread
@@ -132,7 +136,7 @@ mergestorm stack wait <stack-id> [--timeout <s>]  Wait for stack attention (defa
 mergestorm stack watch <stack-id> [--until attention|landed] [--ignore <text>] [--max <min>] [--head <sha>] [--json]  Background stack watcher (see below)
 mergestorm stack reset --force  Clear local authoring state (not branches/PRs)
 mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --preview   List a Vortex review's finding ids and the seam gate
-mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>  Dismiss findings verified wrong, or declined or deferred by the author or owner (`--all` for the whole review, `--evidence <url>`, `--json`)
+mergestorm dismiss <owner/repo>#<n> --head <sha> [--review <id>] --finding <id> --reason <text>  Dismiss findings verified wrong, or declined or deferred by the author, the owner or someone with write access unless the account limits that to its owner (`--all` for the whole review, `--evidence <url>`, `--json`)
 ```
 
 ### Watching a stack in the background
@@ -258,6 +262,27 @@ mg account remove work     # log "work" out: revoke its API key and drop it
 
 Every command runs as the active account. To run one command as another saved account without switching, pass `--account <name>` anywhere on the command line (`mg --account work stack submit`, `mg whoami --account work`), or set `MERGESTORM_ACCOUNT=<name>`; the flag wins over the variable, and both win over the active account. An unknown name stops the command and lists the saved accounts. `MERGESTORM_API_KEY` still overrides every saved account. The `mergestorm-mcp` server reads the same store, so `MERGESTORM_ACCOUNT` in its environment picks the account it serves.
 
+### `team`
+
+One login works for your own repositories and for every team you are in. A command about a repository, a review or a stack runs in the account that has it, uses that account's credits and follows your role there, as on the website. Your own account wins when it has the repository too. Nothing to set up.
+
+Commands that name no repository (`credits`, `whoami`, `jobs`, `branches`, `settings`, `queue`, `stack list`) use your own account until you choose a team:
+
+```bash
+mg team list               # your teams, your role and their ids; the one in use marked ● (--json for machines)
+mg team use "Acme"         # use Acme for these commands from now on (a name or an id)
+mg team use personal       # back to your own account
+mg --team Acme credits     # one command in Acme; anywhere on the command line
+```
+
+These commands print the team they used, and their `--json` output has a `workspace` object. `mg review` prints the team that pays.
+
+- **Order.** `--team` wins over `MERGESTORM_TEAM`, and both win over the repository or id in the command. The team saved with `team use` comes last: it never moves a command about a repository that another account has. When several of your teams have the same repository, it decides; without one, the command stops and lists them.
+- **Checked.** With `--team` or `MERGESTORM_TEAM`, `mg` checks that the server answered for that team and stops when it did not.
+- **Yours only.** `run`, `box`, `memory`, `login`, `logout` and `account` always use your own account. They refuse `--team` and ignore `MERGESTORM_TEAM`.
+- **Saved per login** in `~/.mergestorm/teams.json`. It is not used when `MERGESTORM_API_KEY` supplies the key; set `MERGESTORM_TEAM` there.
+- **Sign-in rules.** A team can ask for two-factor, company sign-in or a fresh session. When it refuses a command for that, confirm your sign-in for the team on mergestorm.ai, then run `mg login` again.
+
 ### `logout`
 
 Logs out of the active account (or the one named with `--account`): revokes that API key on the server when it can, then drops the account from the store. The next saved account, if any, becomes active. `mg account remove <name>` does the same for a named account.
@@ -319,19 +344,27 @@ mergestorm run -- npm test
 mergestorm run -- "npm run build && npm test"        # one quoted argument is a shell line
 mergestorm run --size full --timeout 1800 -- npm run test:e2e
 mergestorm run --env API_TOKEN --fetch 'coverage/**' -- npm run coverage
+mergestorm run --fetch 'coverage/**'                 # only bring files of an earlier run back
+mergestorm run --resume <run id>                     # read a run again after the connection was lost
 mergestorm box list
 mergestorm box stop                                  # end this worktree's machines now
 ```
 
-- **What is sent.** Mergestorm sends a Git snapshot of your worktree, including uncommitted changes and untracked files. Your files and Git index stay untouched. Git-ignored untracked files stay local. Tracked files can still upload even if an ignore rule matches them. For files that look like secrets (`.env`, `.env.*` other than an example, or a private key such as `*.pem`, `*.key` or `id_ed25519`), Mergestorm sends only the version in `HEAD`. New secret files and local edits to them stay on your machine. stderr names each one. Git LFS content and submodules are not sent.
+- **What is sent.** Mergestorm sends a Git snapshot of your worktree, including uncommitted changes and untracked files. Your files and Git index stay untouched. Git-ignored untracked files stay local, and so do the temporary files of a `--fetch` (`.mergestorm-fetch-*`). Tracked files can still upload even if an ignore rule matches them. Git LFS content and submodules are not sent.
+- **Secret files.** Of files that look like secrets, Mergestorm sends only the version in `HEAD`. New ones and local edits to them stay on your machine, and stderr names each one. These names count: variables (`.env`, `.env.*`, `prod.env`, `.envrc`, `.dev.vars`), private keys (`*.pem`, `*.key`, `id_ed25519`), logins (`.netrc`, `.git-credentials`, `.pypirc`, `.pgpass`, `.htpasswd`, `credentials.json`, `client_secret*.json`, `service-account.json`, `.aws/credentials`, `.kube/config`, `.docker/config.json`) and Terraform state. Examples such as `.env.example` are sent. So is `.npmrc`, because an install of private packages needs it. Other names are not recognized, so check your worktree. To keep any other new file on your machine, ignore it in Git. `.git/info/exclude` does that without a change to the repository.
 - **Local disk space.** Each run or browser preview stores new snapshot objects in a temporary directory and removes it after sync. Large uploads still need free space while they run. A later upload to the same machine can use a bounded local list of Git object IDs to skip content the machine already has. If the machine reports missing objects, Mergestorm retries with a full upload.
-- **Where it runs.** Each worktree has its own box. A run that follows within 2 minutes (6 on `nvidia`) finds the installed dependencies and build output still there. After that the box ends, so put related commands in one run, and end it yourself with `mergestorm box stop` when the work is done, unless another session still uses this worktree. The command starts in the same subfolder. Dependencies are installed first when the lockfile changed; `--setup <command>` replaces that step and `--no-setup` skips it. The command gets no input.
-- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated.
+- **Size limits.** One upload of source can have 510 MiB, compressed. With more, the command does not run: add large files that it does not need to `.gitignore` or `.git/info/exclude`. When Git already tracks one, also remove it with `git rm --cached` and commit that. One file that comes back can have 510 MiB too. A larger one is named, and the others still come back.
+- **Where it runs.** Each worktree has its own box. A run that follows within 2 minutes (6 on `nvidia`) finds the installed dependencies still there, and build output that Git ignores. It removes other files that earlier commands left behind, so fetch those first. Without another run the box ends after that time, so put related commands in one run, and end it yourself with `mergestorm box stop` when the work is done, unless another session still uses this worktree. The command starts in the same subfolder. JavaScript dependencies are installed first, and again when the lockfile changes or `node_modules` is gone. `--setup <command>` replaces that step. It runs again when the command or a lockfile in its folder or above it changes (`uv.lock`, `requirements.txt`, `Cargo.lock` and others count too), or when the `node_modules` or `.venv` it made is gone. `--no-setup` skips the step. The command gets no input.
+- **Several runs at once.** Runs of one worktree share its box. With the same files they go side by side. When files changed in between, the new run waits until the earlier commands have ended and the files they bring back are here. Then it gets the files as they were when you started it. stderr says why it waits, and the wait counts toward `--timeout`. To test two states at the same time, use two git worktrees: each has its own box.
+- **Options.** `--size large|full` is 4 or 8 vCPU (default `large`). `--size nvidia` is a second box of the worktree with a real graphics card, see below. `--timeout <seconds>` limits the command (default 3600, at most 21600, which is 6 hours). `--wait <seconds>` limits the wait for a machine (default 1800). `--env NAME` passes the local value of one variable and can be repeated. Names that start with `MERGESTORM_` are refused, so that your API key stays on your computer.
 - **Waiting.** Each account has separate limits for assigned machines and queued requests. If the queue fills, `mergestorm run` retries automatically. The same `--wait` budget covers joining the queue and getting a machine. Use `--wait 0` for one immediate request or Ctrl-C to stop waiting.
-- **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Files are only written inside the worktree, never through a symlink and never into `.git`.
-- **Restricted GPU access.** `--size nvidia` runs the command on Windows with an NVIDIA L4 and 4 vCPU, to measure or look at WebGL and WebGPU pages. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
-- **Stopping.** The first Ctrl-C (or SIGTERM) requests a stop and keeps printing until the command ends. A second one requests a forced stop and exits without waiting for confirmation.
-- **`--json`** prints a summary (`box_id`, `exit_code`, `timed_out`, `started`, seconds waiting, syncing and running, `bytes_sent`) as the last line of stderr. `timed_out` is true only when the box reports a timeout. A command can also exit with 124 on its own. stdout stays the command's own.
+- **Files back.** `--fetch <pattern>` (repeatable) brings back files the command wrote, whatever its exit code. A pattern is relative to the current folder: `*` and `?` stay in one folder, `**` crosses folders, and everything else is literal. Quote it so your shell does not expand it. Broad patterns such as `**`, `*.json` or `./*` leave hidden names (`.mcp.json`, `.github/`) and git hooks in the box, and stderr names them. A pattern brings them back when it starts with a name, such as `dist/**`, or has a name in it that starts with a dot, such as `.github/**` or `**/.vite/*`. A file that was sent and that changed here while the command ran keeps your version and counts as a file that did not come back. stderr names the sent files that were replaced. Files that were not sent, such as build output, are replaced without a question. Files are only written inside the worktree, never through a symlink and never into `.git`.
+- **Files of an earlier run.** `mergestorm run --fetch <pattern>` without `--` and a command only brings files back from this worktree's running box (with `--size nvidia` from the NVIDIA one). It sends nothing, starts nothing and changes nothing in the box. It works until the box ends. When your worktree changed since the last run, a file that was sent is never replaced: move your version away to get the one from the box. It exits 0 only when every pattern matched and every file came back.
+- **Lost connection.** After 3 minutes without an answer `mergestorm run` exits with 75, and the command goes on in the box. It does the same when the output cannot be written, for example to a file on a full disk. stderr then names `mergestorm run --resume <run id>`. Call it in the same worktree: it prints the output from the start, waits for the end and exits with the command's exit code. It sends nothing and starts nothing. `--fetch` and `--json` work with it, and Ctrl-C stops the command as in a normal run. Closing the output (`| head`) leaves it running. The box knows the commands that still run and the last 30 that ended, until the box ends. Closing your terminal leaves a command running too. When you do not have its id, pass a made-up one of at least 8 letters, such as `mergestorm run --resume last-runs`: the answer names the last runs the box knows.
+- **Restricted GPU access.** `--size nvidia` runs the command on Windows with an NVIDIA GPU, usually an L4, and 4 vCPU, to measure or look at WebGL and WebGPU pages. A day has a limited number of GPU minutes. A run prints how many are left and which card it got. Compare frame rates only between runs on the same card. Chrome, Firefox, Node and Git are installed, the command runs in Git's `bash`, and packages with native parts are installed again there. `measure-page <address or folder>` is installed there: it opens the page in Chrome and reports frames per second, frame times, draw calls, the load of the card and the processor, and a picture, for example `mergestorm run --size nvidia --fetch 'measure/**' -- "npm run build && measure-page dist"`. When you start a browser yourself, open it with a window and without `--use-gl` or `--use-angle`, and trust a number only when the WebGL renderer names NVIDIA. There are few of these machines and they are often sold out, so the wait can be long.
+- **What a machine has used.** `mergestorm box list` shows the Surge minutes of each machine so far. A machine that says `running (no Surge minutes left)` or `running (spend cap reached)` takes no new command and ends within 10 minutes, unless you buy minutes or raise the cap. Fetch the files you need before then. With `--json` the fields are `surge_minutes` and `billing_hold` (`balance`, `cap` or `null`).
+- **Stopping.** The first Ctrl-C (or SIGTERM) requests a stop and keeps printing until the command ends. A second one requests a forced stop and exits. If the box does not confirm it within 2 seconds, stderr says so and names `--resume`.
+- **`--json`** prints a summary (`box_id`, `run_id`, `exit_code`, `timed_out`, `started`, seconds waiting, syncing and running, `bytes_sent`, `fetch`) as the last line of stderr. `started` is false when the command never ran, also when its run was stopped or reached its time limit while it waited for an earlier one. `timed_out` is true only when the box reports a timeout. A command can also exit with 124 on its own. stdout stays the command's own. `fetch` is `null` when no files were asked for or the command gave no result. Otherwise it holds `complete`, the number of files `written`, the names in `replaced`, `kept` (private files of yours) and `hidden` (left in the box), `failed` with a `path` and a `reason` each, the patterns in `not_found`, and `error` when fetching stopped as a whole.
 
 `mergestorm skill install mergestorm-run --claude` (or `--cursor`, `--agents`) copies a skill into the repository that makes a coding agent send its tests, builds and typechecks to a machine by itself.
 
@@ -343,7 +376,7 @@ For interactive previews, the [Mergestorm stdio MCP server](https://github.com/m
 |------|---------|
 | the command's | The command ran and ended (128 + n when a signal ended it) |
 | 2 | Usage / bad flags |
-| 75 | The command did not run, its result is unknown because the box was lost or `mergestorm box stop` ended it, or it passed but a `--fetch` file did not come back; stderr says which |
+| 75 | The command did not run, its result is unknown because the connection or the box was lost, the output could not be written or `mergestorm box stop` ended it, or it passed but a `--fetch` file did not come back; stderr says which. Without a command: not every file came back |
 | 124 | `--timeout` ended the command |
 | 130 | A second Ctrl-C, or one before the command started (143 for SIGTERM) |
 
@@ -365,6 +398,7 @@ Require a logged-in key and API support for `GET /api/v1/me` and `GET /api/v1/re
 |----------|---------|---------|
 | `MERGESTORM_API_KEY` | API key (overrides every saved account) | — |
 | `MERGESTORM_ACCOUNT` | Saved account to run as; `--account <name>` on a command wins over it | the active account |
+| `MERGESTORM_TEAM` | Team to run in, by name or id, or `personal`; `--team <name>` on a command wins over it | the account that has the repository, else the team saved with `team use`, else your own |
 | `MERGESTORM_API_URL` | API base URL | `https://api.mergestorm.ai` |
 | `MERGESTORM_HOME` | Directory for the saved login and local stack state, for machines whose home directory is read-only | `~/.mergestorm` |
 | `NO_COLOR` | Disable ANSI colors | — |

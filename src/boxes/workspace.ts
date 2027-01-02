@@ -3,7 +3,7 @@ import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { mergestormHome } from "../config.js";
 import { memoryChatId } from "../memory-api.js";
-import type { BoxMachine } from "./box-api.js";
+import type { Box, BoxApi, BoxMachine } from "./box-api.js";
 import { gitText } from "./git-run.js";
 
 const LABEL_LIMIT = 200;
@@ -48,6 +48,11 @@ export async function workspaceKey(root: string, home?: string, chatId: string |
 export async function boxKey(root: string, machine: BoxMachine, home?: string, chatId?: string | null): Promise<string> {
   const key = await workspaceKey(root, home, chatId);
   return machine === "linux" ? key : createHash("sha256").update(`${key}\n${machine}`).digest("hex");
+}
+
+export async function boxesOf(api: Pick<BoxApi, "list">, root: string, signal?: AbortSignal): Promise<Box[]> {
+  const keys = [await boxKey(root, "linux"), await boxKey(root, "nvidia")];
+  return (await api.list(signal)).filter((box) => keys.includes(box.workspace_key));
 }
 
 export async function workspaceLabel(root: string): Promise<string> {

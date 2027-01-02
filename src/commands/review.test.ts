@@ -26,6 +26,7 @@ import {
   stretchedPollIntervalMs,
   transientRetryWaitMs,
 } from "./review-client.js";
+import { GLOBEX, printed, signedIn, teamServer } from "../team-server.testkit.js";
 
 const CONTEXT_DEFAULTS = {
   context: undefined,
@@ -1486,4 +1487,20 @@ test("loadReviewContext bounds CLI paths to the canonical repo and preserves MCP
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("review says which team pays and follows the job there", async (t) => {
+  const f = await sharedReviewRepo();
+  await signedIn(t);
+  const calls = teamServer(t, {
+    ownerOf: ({ method }) => (method === "POST" ? GLOBEX.id : null),
+    answer: ({ method }) => (method === "POST" ? { status: 202, body: { job_id: "job_team", status: "queued" } } : { body: { status: "completed", verdict: "approve", summary: "ok" } }),
+  });
+  const cwd = process.cwd();
+  process.chdir(f.repo);
+  t.after(() => process.chdir(cwd));
+  const text = await printed(() => cmdReview(["main"], { pollClock: virtualPollClock().pollClock }));
+  assert.match(text, /Team {2}Globex Labs \(admin\)\nJob job_team/);
+  const poll = calls.find(({ route }) => route.startsWith("/api/v1/reviews/job_team"));
+  assert.equal(poll?.team, GLOBEX.id);
 });

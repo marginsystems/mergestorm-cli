@@ -9,6 +9,22 @@ export function patternFromRoot(pattern: string, prefix: string): string | null 
   return /(^|\/)\.\.?$/.test(pattern) ? `${joined}/**` : joined;
 }
 
+export type FetchPattern = { fromRoot: string; hiddenFrom: number | null };
+
+export function fetchPattern(typed: string, prefix: string): FetchPattern | null {
+  const fromRoot = patternFromRoot(typed, prefix);
+  if (fromRoot === null) return null;
+  const above = path.posix.normalize(typed).split("/").filter((name) => name === "..").length;
+  const start = prefix.split("/").filter(Boolean).length - above;
+  const own = fromRoot.split("/").slice(start);
+  const broad = /^[*?]/.test(own.join("/")) && !own.some((name) => name.startsWith("."));
+  return { fromRoot, hiddenFrom: broad ? start : null };
+}
+
+export function isHidden(filePath: string, from: number): boolean {
+  return filePath.split("/").slice(from).some((name) => name.startsWith("."));
+}
+
 function segmentSource(segment: string): string {
   return segment
     .replace(/\*+/g, "*")

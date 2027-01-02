@@ -1,6 +1,7 @@
 import { accountLabel, getMe } from "../api.js";
 import { apiBase, configPath, listAccounts, loadConfig, resolveApiKey, settleAccountName } from "../config.js";
 import { CommandError } from "../errors.js";
+import { workspaceField, workspaceInUse, workspaceLabel } from "../teams.js";
 import { ansi } from "../ui/ansi.js";
 import { present } from "../ui/present.js";
 
@@ -20,6 +21,7 @@ export async function cmdWhoami(
   }
   const account = (await settleAccountName(cfg, me)) ?? accountLabel(me.account);
   const accounts = (await listAccounts()).map((a) => a.name);
+  const workspace = me.workspace ?? (await workspaceInUse(cfg));
   const payload = {
     account,
     accounts,
@@ -32,6 +34,7 @@ export async function cmdWhoami(
     api_base: apiBase(cfg),
     config_path: configPath(),
     usage: me.usage ?? null,
+    ...workspaceField(workspace),
   };
   if (asJson) {
     const text = JSON.stringify(payload, null, 2);
@@ -43,6 +46,7 @@ export async function cmdWhoami(
     return;
   }
   const lines = [`  Account  ${account ? ansi.bold(account) : "unknown (API too old to say)"}`];
+  if (workspace) lines.push(`  Team     ${workspaceLabel(workspace)}`);
   lines.push(
     `  Key      ${ansi.bold(String(payload.key_prefix))}${payload.key_name ? ` (${payload.key_name})` : ""}`,
   );

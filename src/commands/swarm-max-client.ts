@@ -6,6 +6,7 @@ import { buildCheckoutArchive, commitDiff } from "../checkout-archive.js";
 import type { Config } from "../config.js";
 import { CommandError, REVIEW_EXIT } from "../errors.js";
 import { git, repoRoot } from "../git.js";
+import { isInsideFolder } from "../inside-folder.js";
 import {
   MAX_REPLAYED_JOB_RESUBMITS,
   isResubmittedReplay,
@@ -17,6 +18,7 @@ import {
   type SubmitReviewOptions,
   type SubmittedReview,
 } from "./review-client.js";
+import { pinAnswered } from "../teams.js";
 
 export const SWARM_MAX_POLL_TIMEOUT_MS = 30 * 60_000;
 const CHECKOUT_UPLOAD_TIMEOUT_MS = 6 * 60_000;
@@ -41,8 +43,7 @@ export type SubmitSwarmMaxOptions = Omit<SubmitReviewOptions, "swarm"> & {
 };
 
 async function assertRepositoryInside(root: string, sandboxRoot: string): Promise<void> {
-  const relative = path.relative(await realpath(path.resolve(sandboxRoot)), root);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`)) {
+  if (!isInsideFolder(await realpath(path.resolve(sandboxRoot)), root)) {
     throw new CommandError(
       "Swarm Max reads the whole repository, so the repository root must be inside the configured sandbox root",
       REVIEW_EXIT.usage,
@@ -113,16 +114,18 @@ function answered({ status, body, retryAfterSeconds }: ApiFetchResult, expected:
 async function findReviewByKey(
   cfg: Config,
   idempotencyKey: string,
+  repository: string | undefined,
   signal?: AbortSignal,
 ): Promise<SubmittedReview | null> {
   const read = (route: string) =>
     beforeReviewExists("Could not check for an earlier review", () => apiFetch(cfg, route, { signal }));
-  const query = new URLSearchParams({ idempotency_key: idempotencyKey, limit: "1" });
+  const query = new URLSearchParams({ idempotency_key: idempotencyKey, limit: "1", ...(repository ? { repo: repository } : {}) });
   const listed = await read(`/api/v1/reviews?${query.toString()}`);
   const items = (listed.body as { items?: unknown } | null)?.items;
   if (listed.status !== 200 || !Array.isArray(items)) return answered(listed, false);
   const jobId: unknown = items.find((item) => item?.idempotency_key === idempotencyKey)?.job_id;
   if (typeof jobId !== "string") return null;
+  cfg = pinAnswered(cfg);
   const job = await read(`/api/v1/reviews/${encodeURIComponent(jobId)}`);
   return answered(job, (job.body as { job_id?: unknown } | null)?.job_id === jobId);
 }
@@ -161,7 +164,8 @@ export async function submitSwarmMaxReview(
   const explicitKey = opts.idempotencyKey?.trim() || undefined;
   let idempotencyKey = explicitKey ?? swarmMaxIdempotencyKey(input, opts, null);
   for (let resubmits = 0; ; resubmits += 1) {
-    const existing = await findReviewByKey(cfg, idempotencyKey, opts.signal);
+    const existing = await findReviewByKey(cfg, idempotencyKey, input.repo, opts.signal);
+    cfg = pinAnswered(cfg);
     if (!existing) break;
     if (explicitKey || resubmits >= MAX_REPLAYED_JOB_RESUBMITS || !isResubmittedReplay(existing)) return existing;
     idempotencyKey = swarmMaxIdempotencyKey(input, opts, existing.row.job_id ?? null);

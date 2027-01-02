@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cmdCredits } from "./credits.js";
+import { ACME, printed, signedIn, teamServer } from "../team-server.testkit.js";
+import { withTeam } from "../team-choice.js";
 
 let originalFetch: typeof globalThis.fetch | undefined;
 let originalApiKey: string | undefined;
@@ -139,4 +141,20 @@ test("credits --json passes the surge block through", async () => {
   const out = await capture(() => cmdCredits(["--json"]));
   const body = JSON.parse(out) as { usage: { surge: { walletMinutes: number } } };
   assert.equal(body.usage.surge.walletMinutes, 500);
+});
+
+test("credits says whose credits they are", async (t) => {
+  await signedIn(t);
+  const me = {
+    account: { github_login: "mark", email: null },
+    workspace: { type: "team" as const, ...ACME },
+    key: { prefix: "msk_live_mark", name: "laptop", created_at: "2026-01-01T00:00:00Z", last_used_at: null },
+    plan_key: "team",
+    usage: { standard: { used: 1, limit: 10, remaining: 9 } },
+  };
+  teamServer(t, { answer: ({ route }) => ({ body: route === "/api/v1/me" ? me : { items: [] } }) });
+  await withTeam("Acme", async () => {
+    assert.match(await printed(() => cmdCredits([])), /Team {2}Acme \(member\)$/);
+    assert.deepEqual((JSON.parse(await printed(() => cmdCredits(["--json"]))) as { workspace: unknown }).workspace, me.workspace);
+  });
 });

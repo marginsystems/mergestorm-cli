@@ -41,6 +41,34 @@ export type ReviewFindings = {
 
 const HELD_BACK_SUFFIX = " (held back: owner decision)";
 
+export const MORE_FINDINGS_LINE = "More findings (lower confidence):";
+
+export type PlacedFinding = { place: string; body: string };
+
+export function placeFindings(
+  findings: ReviewFindings | null | undefined,
+  titleSeparator: string,
+): { ordinary: PlacedFinding[]; listed: PlacedFinding[] } {
+  const heldBack = (finding: { ownerDecision?: object }) => (finding.ownerDecision ? HELD_BACK_SUFFIX : "");
+  const placed = [
+    ...(findings?.inline ?? []).map((finding) => {
+      const lane = finding.specialist ? `[${finding.specialist}]` : "";
+      const title = finding.title ? `${titleSeparator}${finding.title}` : "";
+      return {
+        place: `[${finding.severity}]${lane} ${finding.path}:${finding.line}${title}${heldBack(finding)}`,
+        body: finding.body,
+        listed: finding.listed === true,
+      };
+    }),
+    ...(findings?.off_diff ?? findings?.offDiff ?? []).map((finding) => ({
+      place: `[${finding.severity}] off-diff ${finding.path ?? ""}${heldBack(finding)}`,
+      body: finding.body,
+      listed: finding.listed === true,
+    })),
+  ];
+  return { ordinary: placed.filter(({ listed }) => !listed), listed: placed.filter(({ listed }) => listed) };
+}
+
 export type RenderFindingsOptions = {
   /** When true and both lists are empty, print the empty message. */
   emptyMessage?: boolean;
@@ -50,26 +78,10 @@ export function formatFindingsLines(
   findings: ReviewFindings | null | undefined,
   opts: RenderFindingsOptions = {},
 ): string[] {
-  const inline = findings?.inline ?? [];
-  const off = findings?.off_diff ?? findings?.offDiff ?? [];
-  const linesFor = (listed: boolean): string[] => [
-    ...inline.filter((c) => (c.listed === true) === listed).flatMap((c) => {
-      const lane = c.specialist ? `[${c.specialist}]` : "";
-      return [
-        `[${c.severity}]${lane} ${c.path}:${c.line}${c.title ? ` — ${c.title}` : ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
-        c.body,
-      ];
-    }),
-    ...off.filter((c) => (c.listed === true) === listed).flatMap((c) => [
-      `[${c.severity}] off-diff ${c.path ?? ""}${c.ownerDecision ? HELD_BACK_SUFFIX : ""}`,
-      c.body,
-    ]),
-  ];
-  const more = linesFor(true);
-  const lines = [...linesFor(false), ...(more.length > 0 ? ["More findings (lower confidence):", ...more] : [])];
-  if (opts.emptyMessage && inline.length === 0 && off.length === 0) {
-    lines.push("No findings.");
-  }
+  const { ordinary, listed } = placeFindings(findings, " — ");
+  const linesOf = ({ place, body }: PlacedFinding) => [place, body];
+  const lines = [...ordinary.flatMap(linesOf), ...(listed.length > 0 ? [MORE_FINDINGS_LINE, ...listed.flatMap(linesOf)] : [])];
+  if (opts.emptyMessage && lines.length === 0) lines.push("No findings.");
   return lines;
 }
 

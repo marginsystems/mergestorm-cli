@@ -72,6 +72,7 @@ import {
   type WorkingBranchDeps,
 } from "../server-publish.js";
 import { gitTopLevel } from "../repo-identity.js";
+import { isTeamRefusal, pinAnswered, workspaceField, workspaceInUse, workspaceLines } from "../teams.js";
 import {
   activeLayers,
   appendLayer,
@@ -966,10 +967,10 @@ export async function issueReviewModeFor(
 ): Promise<IssueReviewMode> {
   const served = await getIssueReviewMode(cfg, { owner, repo }, { timeoutMs: STACK_GUARD_TIMEOUT_MS });
   if (served) return served;
-  const repos = await listRepoSettings(cfg, { timeoutMs: STACK_GUARD_TIMEOUT_MS });
-  const row = repos.find((r) => r.owner.toLowerCase() === owner.toLowerCase() && r.repo.toLowerCase() === repo.toLowerCase());
-  const settings = await getSettings(cfg, { timeoutMs: STACK_GUARD_TIMEOUT_MS });
+  const settings = await getSettings(cfg, { timeoutMs: STACK_GUARD_TIMEOUT_MS, repository: { owner, repo } });
   if (!settings) throw new CommandError("Could not read the account settings");
+  const repos = await listRepoSettings(pinAnswered(cfg), { timeoutMs: STACK_GUARD_TIMEOUT_MS });
+  const row = repos.find((r) => r.owner.toLowerCase() === owner.toLowerCase() && r.repo.toLowerCase() === repo.toLowerCase());
   const account = settings as { issue_review_enabled?: unknown; issue_auto_review_enabled?: unknown };
   const on = typeof row?.issue_review_enabled === "boolean" ? row.issue_review_enabled : account.issue_review_enabled === true;
   if (!on) return "off";
@@ -998,6 +999,7 @@ export async function assertLinkedIssuesApproved(
   if (layers.length === 0) return;
   const getIssueReviewFn = deps.getIssueReview ?? getIssueReview;
   const unverified = (err: unknown) => {
+    if (isTeamRefusal(err)) return err;
     if (err instanceof CommandError && (err.code === "auth_invalid" || err.code === "missing_api_key" || err.code === "rate_limited")) return err;
     return new CommandError(
       `Could not verify the Vortex reviews of the linked issues (${err instanceof Error ? err.message : String(err)}); ` +
@@ -1647,13 +1649,14 @@ async function cmdStackList(args: string[]): Promise<void> {
   const asJson = args.includes("--json");
   const cfg = await loadConfig();
   const stacks = await listStacks(cfg);
+  const workspace = await workspaceInUse(cfg);
   if (asJson) {
-    console.log(JSON.stringify({ stacks }, null, 2));
+    console.log(JSON.stringify({ stacks, ...workspaceField(workspace) }, null, 2));
     return;
   }
   if (canBrowse()) {
     await runLineTabsBrowser({
-      tabs: [{ id: "yours", label: "Stacks", lines: buildStackListLines(stacks) }],
+      tabs: [{ id: "yours", label: "Stacks", lines: [...workspaceLines(workspace), ...buildStackListLines(stacks)] }],
     });
     return;
   }
@@ -1662,6 +1665,7 @@ async function cmdStackList(args: string[]): Promise<void> {
       ansi.dim("  No stacks yet. Author with `stack create` → commit → `stack submit`."),
       ansi.dim("  Import an existing chain only: `stack adopt owner/repo#pr`"),
       ansi.dim("  Dashboard: https://mergestorm.ai/dashboard"),
+      ...workspaceLines(workspace),
     ]);
     return;
   }
@@ -1669,7 +1673,7 @@ async function cmdStackList(args: string[]): Promise<void> {
   for (const s of stacks) {
     listed.push(...formatStackHuman(s), "");
   }
-  listed.push(ansi.dim("  Dashboard: https://mergestorm.ai/dashboard"));
+  listed.push(ansi.dim("  Dashboard: https://mergestorm.ai/dashboard"), ...workspaceLines(workspace));
   await present("Stacks", listed);
 }
 

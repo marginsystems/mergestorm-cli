@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { CommandError, REVIEW_EXIT } from "../errors.js";
 import { reviewRefusalMessage } from "./review-client.js";
 import { collectSwarmMaxInput, submitSwarmMaxReview, type SwarmMaxInput } from "./swarm-max-client.js";
+import { GLOBEX, signedIn, teamServer } from "../team-server.testkit.js";
 
 const cfg = { apiKey: "msk_test", apiBase: "https://api.example.test" };
 const originalFetch = globalThis.fetch;
@@ -234,4 +235,21 @@ test("the repository root has to be inside the sandbox root", async () => {
     collectSwarmMaxInput("main", "HEAD", path.join(repo, "nested"), path.join(repo, "nested")),
     (error: unknown) => error instanceof CommandError && error.code === "usage" && /repository root must be inside/.test(error.message),
   );
+});
+
+test("the lookup names the repository, and the account it finds keeps the whole review", async (t) => {
+  await signedIn(t);
+  const calls = teamServer(t, {
+    ownerOf: ({ route }) => (route.includes("repo=acme%2Fapp") ? GLOBEX.id : null),
+    answer: ({ route, method }) =>
+      route.startsWith("/api/v1/reviews/checkouts") ? UPLOADED : route.startsWith("/api/v1/settings") ? ALLOWED : method === "POST" ? QUEUED : NONE,
+  });
+  const submitted = await submitSwarmMaxReview(cfg, { ...input, repo: "acme/app" });
+  assert.equal(submitted.status, 202);
+  assert.deepEqual(calls.map(({ method, route, team }) => [`${method} ${route.split("?")[0]}`, team]), [
+    ["GET /api/v1/reviews", null],
+    ["GET /api/v1/settings", GLOBEX.id],
+    ["POST /api/v1/reviews/checkouts", GLOBEX.id],
+    ["POST /api/v1/reviews", GLOBEX.id],
+  ]);
 });
