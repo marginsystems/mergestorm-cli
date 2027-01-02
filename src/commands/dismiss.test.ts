@@ -177,9 +177,10 @@ test("formatDismissResult says when a Core review's dismissal cleared the Vortex
     gate: { seam: null, vortex: { cleared: true }, other_gates: "unchanged" },
   };
   assert.match(formatDismissResult(core, null), /Vortex gate: cleared/);
-  assert.doesNotMatch(
-    formatDismissResult({ ...core, gate: { seam: null, vortex: { cleared: false, reason: "review_findings_open", message: "x" }, other_gates: "unchanged" } }, null),
-    /Vortex gate/,
+  const message = "1 Vortex finding at this head is still open and holds landing. Fix it or dismiss it too.";
+  assert.match(
+    formatDismissResult({ ...core, gate: { seam: null, vortex: { cleared: false, reason: "review_findings_open", message }, other_gates: "unchanged" } }, null),
+    /Vortex gate: not cleared\. 1 Vortex finding at this head is still open and holds landing\. Fix it or dismiss it too\./,
   );
   assert.match(
     formatDismissResult({

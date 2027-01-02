@@ -14,8 +14,8 @@ function wrap(code: string, text: string): string {
 }
 
 /**
- * Brand ink. xterm-256 77 (#5FAF5F)  muted green that Terminal.app
- * actually paints. 24-bit `38;2;61;` was read as palette 61 (purple).
+ * Brand ink. xterm-256 77 (#5FAF5F) â€” muted green that Terminal.app
+ * actually paints. 24-bit `38;2;61;â€¦` was read as palette 61 (purple).
  */
 const BRAND_GREEN = { hex: "#5FAF5F", index: 77 } as const;
 export const BRAND_GREEN_SGR = `38;5;${BRAND_GREEN.index}`;
@@ -43,7 +43,7 @@ export const ansi = {
   yellow: (t: string) => wrap("33", t),
   gray: (t: string) => wrap("90", t),
   brightGreen: (t: string) => brandGreen(t),
-  /** Solid cell (space + fg/bg 77). Stacks flush — no ? hairline. */
+  /** Solid cell (space + fg/bg 77). Stacks flush â€” no ? hairline. */
   brandFill: (t: string) => brandFill(t),
   invert: (t: string) => wrap("7", t),
   boldGreen: (t: string) => (computeEnabled() ? `\x1b[1;32m${t}\x1b[0m` : t),

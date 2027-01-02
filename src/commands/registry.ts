@@ -178,7 +178,7 @@ export const COMMAND_REGISTRY: RegistryCommand[] = [
       "  --reason says why each finding is wrong, or quotes the author's or owner's decision to decline it or defer it; --evidence is optional",
       "  Needs write access on GitHub; refuses a moved head, another review, an ambiguous or unknown id",
       "  Clears the seam gate only when every finding of that seam review is dismissed",
-      "  Clears the Vortex gate at the head once every Vortex Blocker (error finding) at that head is dismissed",
+      "  Clears the Vortex gate at the head once every Blocker and Important finding at that head is dismissed",
     ],
     async run(args) {
       await cmdDismiss(args);

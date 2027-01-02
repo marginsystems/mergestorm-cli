@@ -365,6 +365,9 @@ const WHATS_NEW: Record<string, string[]> = {
   "0.3.108": [
     "Work in your teams with `mg team`",
   ],
+  "0.3.109": [
+    "Dismiss says what still holds landing",
+  ],
   "0.3.69": [
     "Issue wait: no-review stalls in 2 min",
   ],

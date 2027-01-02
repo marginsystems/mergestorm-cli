@@ -1786,6 +1786,7 @@ export type PrFindingDismissInput = {
 export type PrDismissedFinding = {
   finding_id: string;
   finding_key: string;
+  github_comment_id?: number | null;
   path: string | null;
   line: number | null;
   title: string;

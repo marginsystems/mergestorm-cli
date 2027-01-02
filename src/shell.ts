@@ -17,7 +17,7 @@ async function showShellNotice(title: string, message: string): Promise<void> {
   await showLinePanel(title, [...lines, "", `  ${ansi.dim("q to return")}`]);
 }
 
-/** Shell autocomplete + `/help` ù derived from the command registry (STRUCT-01). */
+/** Shell autocomplete + `/help` ‚Äî derived from the command registry (STRUCT-01). */
 export const COMMANDS = shellCommandSpecs();
 
 /** Strips an optional leading "/" so both "review" and "/review" work. */
@@ -35,7 +35,7 @@ export async function runShell(): Promise<void> {
   // Idle is always the home screen: header + docked prompt. Command TUIs
   // (usage / credits / status) and printed output become scrollback when
   // the next askLine homes + ED 0. Do not retire the header after the
-  // first command ù that is what floated a bare prompt at the top.
+  // first command ‚Äî that is what floated a bare prompt at the top.
   let banner: BannerHandle | null = null;
   const showBanner = async (): Promise<BannerHandle | null> => {
     try {
